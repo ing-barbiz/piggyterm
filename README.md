@@ -5,11 +5,11 @@
 
 A sleek dark terminal for SSH, serial, RTT and Modbus sessions on Windows.
 
-  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-ff9db0?style=flat-square"></a>
-  <a href="https://www.rust-lang.org"><img alt="Made with Rust" src="https://img.shields.io/badge/made_with-Rust-ff9db0?style=flat-square&logo=rust&logoColor=white"></a>
-  <a href="https://github.com/emilk/egui"><img alt="Interface: egui" src="https://img.shields.io/badge/interface-egui-ff9db0?style=flat-square"></a>
-  <a href="#build"><img alt="Platform: Windows" src="https://img.shields.io/badge/platform-Windows-ff9db0?style=flat-square"></a>
-  <a href="#collections"><img alt="Sessions: SSH, serial, RTT, Modbus" src="https://img.shields.io/badge/sessions-SSH_%7C_serial_%7C_RTT_%7C_Modbus-ff9db0?style=flat-square"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-3DA639?style=flat-square"></a>
+  <a href="https://www.rust-lang.org"><img alt="Made with Rust" src="https://img.shields.io/badge/made_with-Rust-CE422B?style=flat-square&logo=rust&logoColor=white"></a>
+  <a href="https://github.com/emilk/egui"><img alt="Interface: egui" src="https://img.shields.io/badge/interface-egui-8250DF?style=flat-square"></a>
+  <a href="#build"><img alt="Platform: Windows" src="https://img.shields.io/badge/platform-Windows-0078D4?style=flat-square"></a>
+  <a href="#collections"><img alt="Sessions: SSH, serial, RTT, Modbus" src="https://img.shields.io/badge/sessions-SSH_%7C_serial_%7C_RTT_%7C_Modbus-0E8A8A?style=flat-square"></a>
 
   <img src="assets/screenshot.png" width="800" alt="piggyterm connected to a target over RTT">
 
