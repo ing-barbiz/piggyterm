@@ -1,0 +1,444 @@
+//! Files on disk: one TOML file per collection, plus drafts and local settings.
+
+use std::fs;
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serialport::{DataBits, StopBits};
+
+use crate::rtt::{Interface, Link, RttConfig, Search};
+use crate::serial::SerialConfig;
+use crate::session::{LineEnding, SavedSession, SessionConfig};
+use crate::ssh::{Auth, SshConfig};
+
+/// Settings of this PC. They stay out of the collection files, which may be shared.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collections_dir: Option<PathBuf>,
+    pub active: Vec<String>,
+    /// Sessions logged to a file, as `collection/session`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub log: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct FileContent {
+    #[serde(default, rename = "session")]
+    sessions: Vec<FileSession>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+enum FileSession {
+    Ssh(FileSsh),
+    Serial(FileSerial),
+    Rtt(FileRtt),
+}
+
+#[derive(Serialize, Deserialize)]
+struct FileSsh {
+    name: String,
+    host: String,
+    #[serde(default = "default_ssh_port")]
+    port: u16,
+    user: String,
+    #[serde(default)]
+    login: Auth,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    key_file: String,
+}
+
+impl TryFrom<FileSsh> for SavedSession {
+    type Error = String;
+
+    fn try_from(s: FileSsh) -> Result<Self, String> {
+        let config = SshConfig { host: s.host, port: s.port, user: s.user, auth: s.login, key_file: s.key_file };
+        config.check().map_err(|e| format!("{}: {e}", s.name))?;
+        Ok(Self { name: s.name, config: SessionConfig::Ssh(config) })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct FileSerial {
+    name: String,
+    port: String,
+    #[serde(default = "default_baud_rate")]
+    baud_rate: u32,
+    #[serde(default = "default_data_bits")]
+    data_bits: u8,
+    #[serde(default)]
+    parity: Parity,
+    #[serde(default = "default_stop_bits")]
+    stop_bits: u8,
+    #[serde(default)]
+    flow_control: FlowControl,
+    #[serde(default = "default_lf")]
+    lf_is_newline: bool,
+    #[serde(default = "default_serial_ending")]
+    line_ending: LineEnding,
+}
+
+/// Only the fields that the kind of connection uses are written.
+#[derive(Serialize, Deserialize)]
+struct FileRtt {
+    name: String,
+    connection: Link,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    server: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    probe: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    interface: Option<Interface>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    speed_khz: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    search: Option<Search>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    search_ranges: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    control_block: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    channel: Option<u32>,
+    #[serde(default = "default_lf")]
+    lf_is_newline: bool,
+    #[serde(default)]
+    line_ending: LineEnding,
+}
+
+impl FileRtt {
+    fn new(name: String, c: &RttConfig) -> Self {
+        let tcp = c.link == Link::Tcp;
+        let text = |used: bool, text: &str| (used && !text.trim().is_empty()).then(|| text.trim().to_owned());
+        Self {
+            name,
+            connection: c.link,
+            server: text(tcp, &c.server),
+            target: text(!tcp, &c.target),
+            probe: text(!tcp, &c.probe),
+            interface: (!tcp).then_some(c.interface),
+            speed_khz: (!tcp).then_some(c.speed_khz),
+            search: (!tcp).then_some(c.search),
+            search_ranges: text(!tcp && c.search == Search::Ranges, &c.ranges),
+            control_block: text(!tcp && c.search == Search::Exact, &c.address),
+            channel: (!tcp).then_some(c.channel),
+            lf_is_newline: c.lf_is_newline,
+            line_ending: c.line_ending,
+        }
+    }
+}
+
+impl TryFrom<FileRtt> for SavedSession {
+    type Error = String;
+
+    fn try_from(s: FileRtt) -> Result<Self, String> {
+        let default = RttConfig::default();
+        let config = RttConfig {
+            link: s.connection,
+            probe: s.probe.unwrap_or_default(),
+            target: s.target.unwrap_or_default(),
+            interface: s.interface.unwrap_or_default(),
+            speed_khz: s.speed_khz.unwrap_or(default.speed_khz),
+            search: s.search.unwrap_or_default(),
+            ranges: s.search_ranges.unwrap_or_default(),
+            address: s.control_block.unwrap_or_default(),
+            channel: s.channel.unwrap_or_default(),
+            server: s.server.unwrap_or(default.server),
+            lf_is_newline: s.lf_is_newline,
+            line_ending: s.line_ending,
+        };
+        config.check().map_err(|e| format!("{}: {e}", s.name))?;
+        Ok(Self { name: s.name, config: SessionConfig::Rtt(config) })
+    }
+}
+
+fn default_ssh_port() -> u16 {
+    22
+}
+fn default_baud_rate() -> u32 {
+    115200
+}
+fn default_data_bits() -> u8 {
+    8
+}
+fn default_stop_bits() -> u8 {
+    1
+}
+fn default_serial_ending() -> LineEnding {
+    LineEnding::Cr
+}
+fn default_lf() -> bool {
+    true
+}
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Parity {
+    #[default]
+    None,
+    Even,
+    Odd,
+}
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum FlowControl {
+    #[default]
+    None,
+    RtsCts,
+    XonXoff,
+}
+
+impl From<&SavedSession> for FileSession {
+    fn from(session: &SavedSession) -> Self {
+        let c = match &session.config {
+            SessionConfig::Serial(c) => c,
+            SessionConfig::Ssh(c) => {
+                return Self::Ssh(FileSsh {
+                    name: session.name.clone(),
+                    host: c.host.clone(),
+                    port: c.port,
+                    user: c.user.clone(),
+                    login: c.auth,
+                    key_file: if c.auth == Auth::Key { c.key_file.clone() } else { String::new() },
+                });
+            }
+            SessionConfig::Rtt(c) => return Self::Rtt(FileRtt::new(session.name.clone(), c)),
+        };
+        Self::Serial(FileSerial {
+            name: session.name.clone(),
+            port: c.port.clone(),
+            baud_rate: c.baud_rate,
+            data_bits: c.data_bits.into(),
+            parity: match c.parity {
+                serialport::Parity::None => Parity::None,
+                serialport::Parity::Even => Parity::Even,
+                serialport::Parity::Odd => Parity::Odd,
+            },
+            stop_bits: c.stop_bits.into(),
+            flow_control: match c.flow_control {
+                serialport::FlowControl::None => FlowControl::None,
+                serialport::FlowControl::Hardware => FlowControl::RtsCts,
+                serialport::FlowControl::Software => FlowControl::XonXoff,
+            },
+            lf_is_newline: c.lf_is_newline,
+            line_ending: c.line_ending,
+        })
+    }
+}
+
+impl TryFrom<FileSession> for SavedSession {
+    type Error = String;
+
+    fn try_from(session: FileSession) -> Result<Self, String> {
+        let s = match session {
+            FileSession::Serial(s) => s,
+            FileSession::Ssh(s) => return s.try_into(),
+            FileSession::Rtt(s) => return s.try_into(),
+        };
+        let bits = |what: &str, value: u8| format!("{}: {value} is not a valid number of {what}", s.name);
+        let config = SerialConfig {
+            baud_rate: s.baud_rate,
+            data_bits: DataBits::try_from(s.data_bits).map_err(|_| bits("data bits", s.data_bits))?,
+            parity: match s.parity {
+                Parity::None => serialport::Parity::None,
+                Parity::Even => serialport::Parity::Even,
+                Parity::Odd => serialport::Parity::Odd,
+            },
+            stop_bits: StopBits::try_from(s.stop_bits).map_err(|_| bits("stop bits", s.stop_bits))?,
+            flow_control: match s.flow_control {
+                FlowControl::None => serialport::FlowControl::None,
+                FlowControl::RtsCts => serialport::FlowControl::Hardware,
+                FlowControl::XonXoff => serialport::FlowControl::Software,
+            },
+            lf_is_newline: s.lf_is_newline,
+            line_ending: s.line_ending,
+            port: s.port,
+        };
+        Ok(Self { name: s.name, config: SessionConfig::Serial(config) })
+    }
+}
+
+pub fn parse(text: &str) -> Result<Vec<SavedSession>, String> {
+    let content: FileContent = toml::from_str(text).map_err(|e| e.to_string())?;
+    content.sessions.into_iter().map(SavedSession::try_from).collect()
+}
+
+pub fn serialize<'a>(sessions: impl Iterator<Item = &'a SavedSession>) -> String {
+    let content = FileContent { sessions: sessions.map(FileSession::from).collect() };
+    toml::to_string(&content).expect("sessions are always valid TOML")
+}
+
+/// Reads a file, treating a missing one as empty.
+pub fn read(path: &Path) -> io::Result<String> {
+    match fs::read_to_string(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(String::new()),
+        other => other,
+    }
+}
+
+/// Replaces a file in one step, so that a crash cannot leave half of it.
+pub fn write(path: &Path, text: &str) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let temporary = path.with_extension("toml.tmp");
+    fs::write(&temporary, text)?;
+    fs::rename(&temporary, path)
+}
+
+/// The collection files in a folder, sorted by name.
+pub fn collection_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let entries = match fs::read_dir(dir) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        other => other?,
+    };
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(|e| Some(e.ok()?.path()))
+        .filter(|p| p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("toml")))
+        .collect();
+    files.sort_by_key(|p| collection_name(p).to_lowercase());
+    Ok(files)
+}
+
+pub fn collection_name(path: &Path) -> String {
+    path.file_stem().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+/// Checks a collection name, which is also a file name.
+pub fn check_name(name: &str) -> Result<(), &'static str> {
+    if name.is_empty() {
+        return Err("Enter a name");
+    }
+    if name.contains(|c: char| c.is_control() || r#"<>:"/\|?*"#.contains(c)) {
+        return Err(r#"These characters are not allowed: < > : " / \ | ? *"#);
+    }
+    if name.starts_with('.') || name.ends_with('.') || name.chars().count() > 100 {
+        return Err("Choose a shorter name that does not start or end with a dot");
+    }
+    let stem = name.split('.').next().unwrap_or(name).trim().to_uppercase();
+    let numbered =
+        |prefix: &str| stem.strip_prefix(prefix).is_some_and(|n| n.len() == 1 && n.chars().all(|c| c.is_ascii_digit()));
+    if ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str()) || numbered("COM") || numbered("LPT") {
+        return Err("Windows reserves this name. Add another word to it");
+    }
+    if name.eq_ignore_ascii_case("drafts") {
+        return Err("Drafts already exists");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// A new empty folder, removed at the end of the test.
+    pub struct TempDir(pub PathBuf);
+
+    impl TempDir {
+        pub fn new() -> Self {
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let name = format!("piggyterm-test-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+            let dir = std::env::temp_dir().join(name);
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn sessions_survive_a_round_trip() {
+        let session = SavedSession {
+            name: "modem \"A\" è".into(),
+            config: SessionConfig::Serial(SerialConfig {
+                port: "COM12".into(),
+                baud_rate: 9600,
+                data_bits: DataBits::Seven,
+                parity: serialport::Parity::Even,
+                stop_bits: StopBits::Two,
+                flow_control: serialport::FlowControl::Hardware,
+                lf_is_newline: false,
+                line_ending: LineEnding::None,
+            }),
+        };
+        let text = serialize([&session, &session].into_iter());
+        assert_eq!(parse(&text).unwrap(), [session.clone(), session]);
+    }
+
+    #[test]
+    fn ssh_sessions_survive_a_round_trip() {
+        let config = SshConfig {
+            host: "example.com".into(),
+            port: 2222,
+            user: "root".into(),
+            auth: Auth::Key,
+            key_file: "~/keys/lab".into(),
+        };
+        let session = SavedSession { name: "gateway".into(), config: SessionConfig::Ssh(config) };
+        assert_eq!(parse(&serialize([&session].into_iter())).unwrap(), [session]);
+        let short = "[[session]]\ntype = \"ssh\"\nname = \"a\"\nhost = \"b\"\nuser = \"c\"\n";
+        let expected = SshConfig { host: "b".into(), user: "c".into(), ..Default::default() };
+        assert_eq!(parse(short).unwrap()[0].config, SessionConfig::Ssh(expected));
+    }
+
+    #[test]
+    fn short_files_use_defaults() {
+        let sessions = parse("[[session]]\ntype = \"serial\"\nname = \"uart\"\nport = \"COM7\"\n").unwrap();
+        let expected = SerialConfig { port: "COM7".into(), ..Default::default() };
+        assert_eq!(sessions[0].config, SessionConfig::Serial(expected));
+        assert!(parse("").unwrap().is_empty());
+    }
+
+    #[test]
+    fn rtt_sessions_survive_a_round_trip() {
+        let probe = RttConfig {
+            link: Link::Probe,
+            probe: "0671FF".into(),
+            target: "STM32F407VGTx".into(),
+            interface: Interface::Jtag,
+            speed_khz: 1000,
+            search: Search::Ranges,
+            ranges: "0x20000000 0x10000, 0x10000000 0x8000".into(),
+            channel: 1,
+            line_ending: LineEnding::CrLf,
+            lf_is_newline: false,
+            ..Default::default()
+        };
+        let exact = RttConfig {
+            target: "nRF52840_xxAA".into(),
+            search: Search::Exact,
+            address: "0x20000400".into(),
+            ..Default::default()
+        };
+        let tcp = RttConfig { link: Link::Tcp, server: "lab:9090".into(), ..Default::default() };
+        let sessions = [probe, exact, tcp].map(|c| SavedSession { name: "rtt".into(), config: SessionConfig::Rtt(c) });
+        let text = serialize(sessions.iter());
+        assert_eq!(parse(&text).unwrap(), sessions, "{text}");
+    }
+
+    #[test]
+    fn invalid_values_are_reported() {
+        assert!(parse("[[session]]\ntype = \"serial\"\nname = \"u\"\nport = \"COM7\"\ndata_bits = 12").is_err());
+        assert!(parse("<<<<<<< HEAD").is_err());
+    }
+
+    #[test]
+    fn names_must_be_valid_files() {
+        for bad in ["", "a/b", "COM7", "nul", "com1.lab", "x.", "Drafts"] {
+            assert!(check_name(bad).is_err(), "{bad}");
+        }
+        for good in ["Test bench", "COM7 lab", "Società 2.0", "COM12"] {
+            assert!(check_name(good).is_ok(), "{good}");
+        }
+    }
+}

@@ -1,0 +1,37 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod connection;
+mod dialogs;
+mod keys;
+mod log;
+mod rtt;
+mod serial;
+mod session;
+mod ssh;
+mod storage;
+mod terminal;
+mod theme;
+mod titlebar;
+mod widgets;
+
+use eframe::egui;
+
+fn main() -> eframe::Result {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("piggyterm")
+            .with_icon(widgets::icon())
+            .with_inner_size([1180.0, 740.0])
+            .with_min_inner_size([720.0, 640.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "piggyterm",
+        options,
+        Box::new(|cc| {
+            titlebar::darken(cc);
+            Ok(Box::new(app::App::from_args(&cc.egui_ctx)))
+        }),
+    )
+}

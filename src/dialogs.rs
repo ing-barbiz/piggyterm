@@ -1,0 +1,593 @@
+//! Dialogs. Each returns what the user decided, and the app applies it.
+
+use eframe::egui::{self, Align, CornerRadius, Frame, Key, Layout, Margin, RichText};
+use serialport::{DataBits, StopBits};
+
+use crate::rtt::{self, Link, ProbeInfo, RttConfig, Search};
+use crate::serial::{self, SerialConfig};
+use crate::session::{SavedSession, SessionConfig};
+use crate::ssh::config_file::Host;
+use crate::ssh::{self, Auth, SshConfig};
+use crate::storage;
+use crate::theme;
+use crate::widgets::{arrow, choice, primary};
+
+pub type Id = u64;
+
+pub enum Dialog {
+    Session(SessionForm),
+    /// `rename` is the collection to rename, or `None` for a new one.
+    Collection {
+        rename: Option<Id>,
+        name: String,
+    },
+    Delete {
+        target: Id,
+        question: String,
+    },
+    /// A password or passphrase to connect a session, saved under `name`.
+    Secret {
+        session: Id,
+        name: String,
+        label: String,
+        message: String,
+        text: String,
+        remember: bool,
+    },
+    /// Whether a server seen for the first time is the right one.
+    Trust {
+        session: Id,
+        host: String,
+        port: u16,
+        fingerprint: String,
+        key: String,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Ssh,
+    Serial,
+    Rtt,
+}
+
+/// Keeps the settings of every kind, so that switching between them loses nothing.
+pub struct SessionForm {
+    pub edit: Option<Id>,
+    pub group: Id,
+    name: String,
+    kind: Kind,
+    ssh: SshConfig,
+    ssh_port: String,
+    /// From `~/.ssh/config`.
+    pub hosts: Vec<Host>,
+    serial: SerialConfig,
+    rtt: RttConfig,
+    ports: Vec<serial::PortInfo>,
+    /// The probes found, and the kind of link they were listed for.
+    probes: Option<(Link, Vec<ProbeInfo>)>,
+    search: TargetSearch,
+}
+
+impl SessionForm {
+    pub fn new(group: Id) -> Self {
+        let ports = serial::available_ports();
+        let port = ports.first().map(|p| p.name.clone()).unwrap_or_default();
+        Self {
+            edit: None,
+            group,
+            name: String::new(),
+            kind: Kind::Serial,
+            ssh: SshConfig::default(),
+            ssh_port: "22".into(),
+            hosts: Vec::new(),
+            serial: SerialConfig { port, ..Default::default() },
+            rtt: RttConfig::default(),
+            ports,
+            probes: None,
+            search: TargetSearch::default(),
+        }
+    }
+
+    pub fn edit(id: Id, group: Id, session: SavedSession) -> Self {
+        let mut form = Self { edit: Some(id), ..Self::new(group) };
+        form.fill(session);
+        form
+    }
+
+    /// Starts the form with the settings of a session.
+    pub fn fill(&mut self, session: SavedSession) {
+        self.name = session.name;
+        match session.config {
+            SessionConfig::Ssh(config) => {
+                self.kind = Kind::Ssh;
+                self.ssh_port = config.port.to_string();
+                self.ssh = config;
+            }
+            SessionConfig::Serial(config) => (self.kind, self.serial) = (Kind::Serial, config),
+            SessionConfig::Rtt(config) => (self.kind, self.rtt) = (Kind::Rtt, config),
+        }
+    }
+
+    /// The session to save, without the spaces around what was typed.
+    pub fn session(&self) -> SavedSession {
+        let config = match self.kind {
+            Kind::Ssh => SessionConfig::Ssh(self.ssh_config()),
+            Kind::Serial => {
+                let port = self.serial.port.trim().to_owned();
+                SessionConfig::Serial(SerialConfig { port, ..self.serial.clone() })
+            }
+            Kind::Rtt => {
+                let mut c = self.rtt.clone();
+                for text in [&mut c.probe, &mut c.target, &mut c.ranges, &mut c.address, &mut c.server] {
+                    *text = text.trim().to_owned();
+                }
+                SessionConfig::Rtt(c)
+            }
+        };
+        let name = match self.name.trim() {
+            "" => config.default_name(),
+            name => name.to_owned(),
+        };
+        SavedSession { name, config }
+    }
+
+    fn ssh_config(&self) -> SshConfig {
+        SshConfig {
+            host: self.ssh.host.trim().to_owned(),
+            // Zero is refused by the check.
+            port: self.ssh_port.trim().parse().unwrap_or(0),
+            user: self.ssh.user.trim().to_owned(),
+            auth: self.ssh.auth,
+            key_file: self.ssh.key_file.trim().to_owned(),
+        }
+    }
+
+    fn check(&self) -> Result<(), String> {
+        match self.kind {
+            Kind::Ssh => self.ssh_config().check(),
+            Kind::Serial if self.serial.port.trim().is_empty() => Err("Enter the port".into()),
+            Kind::Serial => Ok(()),
+            Kind::Rtt => self.rtt.check(),
+        }
+    }
+}
+
+pub enum Answer {
+    None,
+    Cancel,
+    Accept,
+}
+
+pub fn id() -> egui::Id {
+    egui::Id::unique("dialog")
+}
+
+/// Shows a dialog. `groups` lists the places where a session can be saved.
+pub fn show(ctx: &egui::Context, dialog: &mut Dialog, groups: &[(Id, String)]) -> Answer {
+    let frame = Frame::new().fill(theme::DIALOG).corner_radius(CornerRadius::same(14)).inner_margin(Margin::same(24));
+    let mut answer = Answer::None;
+    let modal = egui::Modal::new(id()).frame(frame).show(ctx, |ui| {
+        ui.set_width(if matches!(dialog, Dialog::Session(_) | Dialog::Trust { .. }) { 440.0 } else { 340.0 });
+        let (action, ready) = match dialog {
+            Dialog::Session(form) => {
+                ui.heading(if form.edit.is_some() { "Edit session" } else { "New session" });
+                ui.add_space(12.0);
+                session_fields(ui, form, groups);
+                let action = if form.edit.is_some() { "Save" } else { "Connect" };
+                let problem = form.check().err();
+                // The hint for an empty field would only repeat its label.
+                let shown = problem.as_deref().filter(|p| !p.starts_with("Enter")).unwrap_or(" ");
+                ui.label(RichText::new(shown).small().color(theme::YELLOW));
+                (action, problem.is_none())
+            }
+            Dialog::Collection { rename, name } => {
+                ui.heading(if rename.is_some() { "Rename collection" } else { "New collection" });
+                ui.add_space(12.0);
+                ui.label(RichText::new("Name").small().color(theme::MUTED));
+                let edit = text_edit(name).hint_text("e.g. Test bench").desired_width(f32::INFINITY).show(ui).response;
+                if ui.memory(|m| m.focused().is_none()) {
+                    edit.request_focus();
+                }
+                let trimmed = name.trim();
+                let taken =
+                    groups.iter().any(|(id, n)| Some(*id) != *rename && n.to_lowercase() == trimmed.to_lowercase());
+                let problem = match storage::check_name(trimmed) {
+                    Err(e) => Some(e),
+                    Ok(()) if taken => Some("This name is already in use"),
+                    Ok(()) => None,
+                };
+                let (note, color) = match problem {
+                    Some(problem) if !trimmed.is_empty() => (problem, theme::YELLOW),
+                    _ => ("A group of sessions, saved in a file you can share.", theme::MUTED),
+                };
+                ui.label(RichText::new(note).small().color(color));
+                (if rename.is_some() { "Rename" } else { "Create" }, problem.is_none())
+            }
+            Dialog::Secret { label, message, text, remember, .. } => {
+                ui.heading(message.as_str());
+                ui.add_space(12.0);
+                ui.label(RichText::new(label.as_str()).small().color(theme::MUTED));
+                let edit = text_edit(text).password(true).desired_width(f32::INFINITY).show(ui).response;
+                if ui.memory(|m| m.focused().is_none()) {
+                    edit.request_focus();
+                }
+                ui.add_space(4.0);
+                ui.checkbox(remember, "Remember in Windows Credential Manager");
+                ("Connect", !text.is_empty())
+            }
+            Dialog::Trust { host, fingerprint, .. } => {
+                ui.heading("New server");
+                ui.add_space(8.0);
+                ui.label(format!("You are connecting to {host} for the first time."));
+                ui.add_space(12.0);
+                ui.label(RichText::new("Key fingerprint").small().color(theme::MUTED));
+                ui.label(RichText::new(fingerprint.as_str()).monospace().color(theme::PINK));
+                ui.add_space(12.0);
+                let note = "Trust it if this is the server you expect. You will be warned if the key changes.";
+                ui.label(RichText::new(note).small().color(theme::MUTED));
+                ("Trust and connect", true)
+            }
+            Dialog::Delete { question, .. } => {
+                ui.heading("Delete");
+                ui.add_space(8.0);
+                ui.label(question.as_str());
+                ("Delete", true)
+            }
+        };
+        ui.add_space(16.0);
+        // A fixed height: otherwise the row fills the space of the previous, taller dialog.
+        let row = egui::vec2(ui.available_width(), 34.0);
+        ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
+            // Enter also picks an entry in an open list, which must not close the dialog.
+            let enter = ui.input(|i| i.key_pressed(Key::Enter)) && !egui::Popup::is_any_open(ui.ctx());
+            let accept =
+                ui.add_enabled(ready, if ready { primary(action) } else { egui::Button::new(action) }).clicked();
+            let cancel = ui.button("Cancel");
+            if cancel.clicked() {
+                answer = Answer::Cancel;
+            } else if accept || (ready && enter && !cancel.has_focus()) {
+                answer = Answer::Accept;
+            }
+        });
+    });
+    if matches!(answer, Answer::None) && modal.should_close() {
+        answer = Answer::Cancel;
+    }
+    answer
+}
+
+fn text_edit(text: &mut String) -> egui::TextEdit<'_> {
+    egui::TextEdit::singleline(text).margin(Margin::symmetric(10, 8))
+}
+
+const WIDTH: f32 = 212.0;
+
+fn field(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+    ui.vertical(|ui| {
+        ui.set_width(WIDTH);
+        ui.label(RichText::new(label).small().color(theme::MUTED));
+        add(ui);
+    });
+}
+
+/// A text field with a list of suggestions beside it. Returns whether the list was opened.
+fn text_or_list(
+    ui: &mut egui::Ui,
+    text: &mut String,
+    hint: &str,
+    tooltip: &str,
+    list: impl FnOnce(&mut egui::Ui, &mut String),
+) -> bool {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        text_edit(text).hint_text(hint).desired_width(WIDTH - 51.0).show(ui);
+        let menu = ui.menu_button("      ", |ui| list(ui, text));
+        arrow(ui.painter(), menu.response.rect.center(), true, theme::TEXT);
+        menu.response.on_hover_text(tooltip).clicked()
+    })
+    .inner
+}
+
+fn session_fields(ui: &mut egui::Ui, form: &mut SessionForm, groups: &[(Id, String)]) {
+    ui.columns(3, |columns| {
+        for (ui, (kind, name)) in
+            columns.iter_mut().zip([(Kind::Ssh, "SSH"), (Kind::Serial, "Serial"), (Kind::Rtt, "RTT")])
+        {
+            let selected = form.kind == kind;
+            let color = if selected { theme::PANEL } else { theme::TEXT };
+            let fill = if selected { theme::PINK } else { theme::CONTROL };
+            let button = egui::Button::new(RichText::new(name).color(color)).fill(fill);
+            if ui.add_sized([ui.available_width(), 34.0], button).clicked() {
+                form.kind = kind;
+            }
+        }
+    });
+    ui.add_space(8.0);
+    let grid = |id: &str| egui::Grid::new(id).num_columns(2).spacing([16.0, 12.0]);
+    grid("common-form").show(ui, |ui| {
+        field(ui, "Name", |ui| {
+            text_edit(&mut form.name).hint_text("Optional").desired_width(WIDTH).show(ui);
+        });
+        field(ui, "Save to", |ui| choice(ui, "group", &mut form.group, groups));
+        ui.end_row();
+    });
+    ui.add_space(6.0);
+    let lf = match form.kind {
+        Kind::Ssh => {
+            grid("ssh-form").show(ui, |ui| ssh_fields(ui, form));
+            return;
+        }
+        Kind::Serial => {
+            grid("serial-form").show(ui, |ui| serial_fields(ui, &mut form.serial, &mut form.ports));
+            &mut form.serial.lf_is_newline
+        }
+        Kind::Rtt => {
+            grid("rtt-form").show(ui, |ui| rtt_fields(ui, &mut form.rtt, &mut form.probes, &mut form.search));
+            &mut form.rtt.lf_is_newline
+        }
+    };
+    ui.add_space(6.0);
+    ui.checkbox(lf, "Treat LF as a new line")
+        .on_hover_text("Turn off for programs that send CR and LF separately to move the cursor");
+}
+
+fn ssh_fields(ui: &mut egui::Ui, form: &mut SessionForm) {
+    let mut picked = None;
+    field(ui, "Host", |ui| {
+        text_or_list(ui, &mut form.ssh.host, "example.com", "Hosts in .ssh/config", |ui, _| {
+            if form.hosts.is_empty() {
+                ui.label(RichText::new("No hosts in .ssh/config").color(theme::MUTED));
+            }
+            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                for host in &form.hosts {
+                    let button = ui.add_enabled(!host.needs_jump, egui::Button::new(&host.alias));
+                    if button.on_disabled_hover_text("Needs a jump host, which is not supported").clicked() {
+                        picked = Some(host.clone());
+                    }
+                }
+            });
+        });
+    });
+    if let Some(host) = picked {
+        form.ssh_port = host.config.port.to_string();
+        form.ssh = host.config;
+        if form.name.trim().is_empty() {
+            form.name = host.alias;
+        }
+    }
+    field(ui, "Port", |ui| {
+        text_edit(&mut form.ssh_port).hint_text("22").desired_width(WIDTH).show(ui);
+    });
+    ui.end_row();
+    field(ui, "User", |ui| {
+        text_edit(&mut form.ssh.user).hint_text("root").desired_width(WIDTH).show(ui);
+    });
+    field(ui, "Login with", |ui| choice(ui, "auth", &mut form.ssh.auth, &ssh::AUTHS.map(|(v, n)| (v, n.into()))));
+    ui.end_row();
+    let note = |ui: &mut egui::Ui, text: &str| {
+        field(ui, "", |ui| {
+            ui.label(RichText::new(text).small().color(theme::MUTED));
+        });
+    };
+    match form.ssh.auth {
+        Auth::Password => note(ui, "You enter the password when connecting."),
+        Auth::Agent => note(ui, "Uses the keys in the OpenSSH agent or in Pageant."),
+        Auth::Key => {
+            field(ui, "Key file", |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    text_edit(&mut form.ssh.key_file).hint_text("Usual keys").desired_width(WIDTH - 51.0).show(ui);
+                    if ui.add_sized([47.0, 34.0], egui::Button::new("...")).on_hover_text("Choose a file").clicked() {
+                        if let Some(file) = rfd::FileDialog::new().pick_file() {
+                            form.ssh.key_file = file.to_string_lossy().into_owned();
+                        }
+                    }
+                });
+            });
+            note(ui, "Empty for the usual keys in .ssh, such as id_ed25519. PuTTY .ppk files work too.");
+        }
+    }
+    ui.end_row();
+}
+
+/// A list of numbers. One that comes from an edited file is offered too.
+fn number(ui: &mut egui::Ui, id: &str, value: &mut u32, options: &[u32], unit: &str) {
+    let extra = Some(*value).filter(|v| !options.contains(v));
+    let options: Vec<_> = options.iter().copied().chain(extra).map(|n| (n, format!("{n}{unit}"))).collect();
+    choice(ui, id, value, &options);
+}
+
+fn serial_fields(ui: &mut egui::Ui, config: &mut SerialConfig, ports: &mut Vec<serial::PortInfo>) {
+    field(ui, "Port", |ui| {
+        let opened = text_or_list(ui, &mut config.port, "COM3", "Available ports", |ui, text| {
+            if ports.is_empty() {
+                ui.label(RichText::new("No ports found").color(theme::MUTED));
+            }
+            for port in ports.iter() {
+                if ui.button(format!("{}  {}", port.name, port.description)).clicked() {
+                    *text = port.name.clone();
+                }
+            }
+        });
+        if opened {
+            *ports = serial::available_ports();
+        }
+    });
+    field(ui, "Baud rate", |ui| {
+        number(ui, "baud", &mut config.baud_rate, &serial::BAUD_RATES, "");
+    });
+    ui.end_row();
+    field(ui, "Data bits", |ui| {
+        choice(ui, "data", &mut config.data_bits, &[(DataBits::Eight, "8".into()), (DataBits::Seven, "7".into())]);
+    });
+    field(ui, "Parity", |ui| {
+        choice(ui, "parity", &mut config.parity, &serial::PARITIES.map(|(v, n)| (v, n.into())));
+    });
+    ui.end_row();
+    field(ui, "Stop bits", |ui| {
+        choice(ui, "stop", &mut config.stop_bits, &[(StopBits::One, "1".into()), (StopBits::Two, "2".into())]);
+    });
+    field(ui, "Flow control", |ui| {
+        choice(ui, "flow", &mut config.flow_control, &serial::FLOW_CONTROLS.map(|(v, n)| (v, n.into())));
+    });
+    ui.end_row();
+}
+
+/// What is typed in the target list, and the row the arrow keys are on.
+#[derive(Default)]
+struct TargetSearch {
+    text: String,
+    row: usize,
+}
+
+pub fn target_list_id() -> egui::Id {
+    egui::Id::unique("target-list")
+}
+
+/// A drop-down list of targets with a search field on top.
+fn target_picker(ui: &mut egui::Ui, target: &mut String, targets: Option<&[String]>, search: &mut TargetSearch) {
+    const LIMIT: usize = 200;
+    let label = match target.as_str() {
+        "" => RichText::new("Choose...").color(theme::MUTED),
+        name => RichText::new(name),
+    };
+    let button = egui::Button::new((label, egui::Atom::grow())).truncate().min_size(egui::vec2(WIDTH, 34.0));
+    let button = ui.add(button);
+    arrow(ui.painter(), button.rect.right_center() - egui::vec2(19.0, 0.0), true, theme::TEXT);
+    if button.clicked() {
+        *search = TargetSearch::default();
+    }
+    let popup = egui::Popup::from_toggle_button_response(&button)
+        .id(target_list_id())
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .width(300.0);
+    popup.show(|ui| {
+        // Taken before the text field sees them. Enter must not reach the dialog either.
+        let pressed = |key| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
+        let (up, down, enter) = (pressed(Key::ArrowUp), pressed(Key::ArrowDown), pressed(Key::Enter));
+        let edit = text_edit(&mut search.text).hint_text("Search targets").desired_width(f32::INFINITY).show(ui);
+        let edit = edit.response;
+        if !edit.has_focus() {
+            edit.request_focus();
+        }
+        if edit.changed() {
+            search.row = 0;
+        }
+        let Some(targets) = targets else {
+            ui.label(RichText::new("Loading...").color(theme::MUTED));
+            return;
+        };
+        let found = rtt::matching(targets, &search.text, LIMIT);
+        if found.is_empty() {
+            ui.label(RichText::new("No matching targets").color(theme::MUTED));
+            return;
+        }
+        let row = if down { search.row + 1 } else { search.row.saturating_sub(up as usize) };
+        search.row = row.min(found.len() - 1);
+        let mut chosen = enter.then(|| found[search.row]);
+        egui::ScrollArea::vertical().max_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.with_layout(Layout::top_down_justified(Align::Min), |ui| {
+                for (i, name) in found.iter().enumerate() {
+                    let response = ui.selectable_label(i == search.row, *name);
+                    if response.clicked() {
+                        chosen = Some(name);
+                    }
+                    if i == search.row && (up || down || edit.changed()) {
+                        response.scroll_to_me(None);
+                    }
+                }
+            });
+        });
+        if found.len() == LIMIT {
+            ui.label(RichText::new("Type to narrow the list").small().color(theme::MUTED));
+        }
+        if let Some(name) = chosen {
+            *target = name.to_owned();
+            ui.close();
+        }
+    });
+}
+
+fn rtt_fields(
+    ui: &mut egui::Ui,
+    config: &mut RttConfig,
+    probes: &mut Option<(Link, Vec<ProbeInfo>)>,
+    search: &mut TargetSearch,
+) {
+    field(ui, "Connection", |ui| {
+        let before = config.link;
+        choice(ui, "link", &mut config.link, &rtt::LINKS.map(|(v, n)| (v, n.into())));
+        if before != config.link {
+            // Serial numbers and target names differ between the two.
+            config.probe.clear();
+        }
+    });
+    if config.link == Link::Tcp {
+        field(ui, "Server", |ui| {
+            text_edit(&mut config.server).hint_text("localhost:19021").desired_width(WIDTH).show(ui);
+        });
+        ui.end_row();
+        ui.label(RichText::new("The server chooses the target and where to search.").small().color(theme::MUTED));
+        ui.end_row();
+        return;
+    }
+    if probes.as_ref().is_none_or(|(link, _)| *link != config.link) {
+        *probes = Some((config.link, rtt::probes(config.link)));
+    }
+    field(ui, "Probe serial number", |ui| {
+        let opened = text_or_list(ui, &mut config.probe, "Any", "Connected probes", |ui, text| {
+            let found = probes.as_ref().map_or(&[][..], |(_, p)| p);
+            if ui.button("Any").clicked() {
+                text.clear();
+            }
+            for probe in found {
+                if ui.button(format!("{}  {}", probe.serial, probe.name)).clicked() {
+                    *text = probe.serial.clone();
+                }
+            }
+            if found.is_empty() {
+                ui.label(RichText::new("No probes found").color(theme::MUTED));
+            }
+        });
+        if opened {
+            *probes = None;
+        }
+    });
+    ui.end_row();
+    field(ui, "Target", |ui| {
+        let ctx = ui.ctx().clone();
+        let targets = rtt::targets(config.link, move || ctx.request_repaint());
+        target_picker(ui, &mut config.target, targets, search);
+    });
+    field(ui, "Channel", |ui| {
+        number(ui, "channel", &mut config.channel, &std::array::from_fn::<_, 16, _>(|i| i as u32), "");
+    });
+    ui.end_row();
+    field(ui, "RTT search", |ui| {
+        choice(ui, "search", &mut config.search, &rtt::SEARCHES.map(|(v, n)| (v, n.into())));
+    });
+    match config.search {
+        Search::Automatic => field(ui, "", |ui| {
+            ui.label(RichText::new("Searches the RAM of the target").small().color(theme::MUTED));
+        }),
+        Search::Ranges => field(ui, "Ranges (start size, ...)", |ui| {
+            ui.add(text_edit(&mut config.ranges).hint_text("0x20000000 0x10000").desired_width(WIDTH)).on_hover_text(
+                "Start and size of each range, separated by commas:\n0x20000000 0x10000, 0x10000000 0x8000",
+            );
+        }),
+        Search::Exact => field(ui, "Control block address", |ui| {
+            ui.add(text_edit(&mut config.address).hint_text("0x20000000").desired_width(WIDTH))
+                .on_hover_text("The address of _SEGGER_RTT in the map file");
+        }),
+    }
+    ui.end_row();
+    field(ui, "Interface", |ui| {
+        choice(ui, "interface", &mut config.interface, &rtt::INTERFACES.map(|(v, n)| (v, n.into())));
+    });
+    field(ui, "Speed", |ui| {
+        number(ui, "speed", &mut config.speed_khz, &rtt::SPEEDS, " kHz");
+    });
+    ui.end_row();
+}

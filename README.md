@@ -1,0 +1,132 @@
+<div align="center">
+  <img src="assets/icon.png" width="128" alt="piggyterm logo">
+
+# piggyterm
+
+A sleek dark terminal for SSH, serial and RTT sessions on Windows.
+
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-ff9db0?style=flat-square"></a>
+  <a href="https://www.rust-lang.org"><img alt="Made with Rust" src="https://img.shields.io/badge/made_with-Rust-ff9db0?style=flat-square&logo=rust&logoColor=white"></a>
+  <a href="https://github.com/emilk/egui"><img alt="Interface: egui" src="https://img.shields.io/badge/interface-egui-ff9db0?style=flat-square"></a>
+  <a href="#build"><img alt="Platform: Windows" src="https://img.shields.io/badge/platform-Windows-ff9db0?style=flat-square"></a>
+  <a href="#collections"><img alt="Sessions: SSH, serial, RTT" src="https://img.shields.io/badge/sessions-SSH_%7C_serial_%7C_RTT-ff9db0?style=flat-square"></a>
+
+  <img src="assets/screenshot.png" width="800" alt="piggyterm connected to a target over RTT">
+
+</div>
+
+## Build
+
+The project builds with the GNU toolchain, which needs no Visual Studio:
+
+```powershell
+rustup toolchain install stable-x86_64-pc-windows-gnu
+rustup override set stable-x86_64-pc-windows-gnu
+cargo run --release
+```
+
+`cargo run -- --demo` opens sample sessions, to work on the interface without a device.
+
+## Collections
+
+A collection is a group of sessions. While its switch is on **Auto**, piggyterm keeps trying to connect all of them, also after a restart. New sessions go to **Drafts** unless you pick a collection; drag them to move them.
+
+Each collection is one TOML file in `%APPDATA%\piggyterm\collections`. **Show folder** opens it. Right click it and choose **Change folder** to keep them elsewhere, such as in a Git repository. Changes made outside the app are picked up when its window gets the focus.
+
+```toml
+[[session]]
+type = "serial"
+name = "sensor-uart"
+port = "COM7"
+# Optional, with these defaults:
+baud_rate = 115200
+data_bits = 8
+parity = "none"         # none, even, odd
+stop_bits = 1
+flow_control = "none"   # none, rts_cts, xon_xoff
+lf_is_newline = true
+line_ending = "cr"      # added by the send field: lf, cr, cr_lf, none
+```
+
+SSH sessions look like this:
+
+```toml
+[[session]]
+type = "ssh"
+name = "gateway"
+host = "gateway.example.com"
+user = "root"
+# Optional, with these defaults:
+port = 22
+login = "password"      # password, key, agent
+# key_file = "~/.ssh/lab"   with login = "key"; without it, the usual keys in ~/.ssh
+```
+
+RTT sessions look like this:
+
+```toml
+[[session]]
+type = "rtt"
+name = "nrf52-dk"
+connection = "j_link"   # j_link, probe (ST-Link, CMSIS-DAP), tcp
+target = "nRF52840_xxAA"
+# Optional, with these defaults:
+interface = "swd"       # swd, jtag
+speed_khz = 4000
+channel = 0
+search = "automatic"    # automatic, ranges, exact
+lf_is_newline = true
+line_ending = "lf"      # added by the send field: lf, cr, cr_lf, none
+# search_ranges = "0x20000000 0x10000, 0x10000000 0x8000"   with search = "ranges"
+# control_block = "0x20000400"                              with search = "exact"
+# probe = "123456789"                                       to pick one of several probes
+```
+
+With `connection = "tcp"`, only `server = "localhost:19021"` is needed: the server chooses the target and where to search.
+
+Which collections are on Auto is stored in `%APPDATA%\piggyterm\settings.toml`, not in the shared files.
+
+## SSH
+
+- **Hosts** from `~/.ssh/config` are listed beside the Host field. Picking one copies its settings into the session. Hosts behind a jump host are not supported.
+- **Passwords and passphrases** are asked when connecting, and never written to the collection files. With "Remember" they go to the Windows Credential Manager, under names that start with `piggyterm:`.
+- **Keys** can be OpenSSH or PuTTY `.ppk` files. The **SSH agent** can be the OpenSSH one or Pageant.
+- **Servers** must be confirmed the first time, unless OpenSSH already knows them. Confirmed ones are in `%APPDATA%\piggyterm\known_hosts`; `~/.ssh` is only read. If the key of a server changes, piggyterm refuses to connect until its old line is removed.
+- When the connection drops, piggyterm tries again after 1 second, then more slowly up to every 30 seconds. It stops when the login is refused or the shell ends.
+
+## Sending
+
+This applies to serial and RTT sessions.
+
+Write a line in the field below the terminal and press Enter. The list beside it picks the line ending, and the up arrow brings back sent lines. Typing in the terminal itself sends each key at once. Either way the terminal shows only what the device sends back. Over RTT, the firmware must read the channel of the session.
+
+## RTT probes
+
+- **J-Link** uses the SEGGER software installed on the PC (64-bit), so its drivers stay as they are. One J-Link session can be connected at a time. piggyterm never updates the firmware of the probe.
+- **ST-Link and CMSIS-DAP** use [probe-rs](https://probe.rs) and need no other software than the USB driver of the probe. Target names differ from the SEGGER ones.
+
+### Virtual terminals
+
+Firmware that uses `SEGGER_RTT_SetTerminal` or `SEGGER_RTT_TerminalOut` splits one channel into up to 16 terminals. They are shown together, and text that is not from terminal 0 starts with its label, such as `[1]`.
+
+## Logs
+
+**Log > Save to file**, at the bottom right, saves what a session receives while it is connected. Each line gets its date and time, and colors are removed. What you type is saved only if the device sends it back. **Show file** opens the folder.
+
+Logs are in `%APPDATA%\piggyterm\logs\<collection>`, with one file per session and day. They are never deleted automatically. The choice is stored in `settings.toml`, not in the shared files.
+
+## Shortcuts
+
+| Keys | Action |
+|---|---|
+| Ctrl+Shift+T | New session |
+| Ctrl+Shift+W | Close tab, and disconnect unless its collection is on Auto |
+| Ctrl+Tab | Next tab |
+| Ctrl+C | Copy the selection, or interrupt when nothing is selected |
+| Ctrl+V | Paste |
+| Right click | Copy the selection, or paste |
+| Shift+PageUp / PageDown | Scroll the history |
+
+## License
+
+[MIT](LICENSE)
