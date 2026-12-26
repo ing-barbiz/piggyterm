@@ -9,7 +9,7 @@ pub fn serve() -> String {
     let address = listener.local_addr().unwrap().to_string();
     std::thread::spawn(move || {
         let mut registers = [0; 100];
-        registers[..8].copy_from_slice(&[230, 1500, 0, 65535, 0x41BB, 0x3333, 7, 42]);
+        registers[..10].copy_from_slice(&[230, 1500, 0, 65535, 0x41BB, 0x3333, 7, 42, 850, 12]);
         let mut coils = [false; 100];
         coils[1] = true;
         for stream in listener.incoming().flatten() {

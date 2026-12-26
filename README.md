@@ -13,6 +13,8 @@ A sleek dark terminal for SSH, serial, RTT and Modbus sessions on Windows.
 
   <img src="assets/screenshot.png" width="800" alt="piggyterm connected to a target over RTT">
 
+  <img src="assets/screenshot-modbus.png" width="800" alt="piggyterm reading the registers of a Modbus device">
+
 </div>
 
 ## Download

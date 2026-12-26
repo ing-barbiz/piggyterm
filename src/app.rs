@@ -285,7 +285,7 @@ impl App {
                     }
                 });
             }
-            Some("send" | "log") => {
+            Some("send" | "log" | "modbus") => {
                 // A target that answers with what it receives.
                 let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
                 let server = listener.local_addr().unwrap().to_string();
@@ -305,25 +305,23 @@ impl App {
                 self.update_logs();
                 self.session(id).unwrap().connect(&ctx);
                 self.open(id);
-            }
-            Some("modbus" | "modbus-dialog") => {
-                let mut config = ModbusConfig { server: modbus::demo::serve(), ..Default::default() };
-                if mode == Some("modbus-dialog") {
-                    config.link = modbus::Link::Rtu;
-                }
+
+                let config = ModbusConfig { server: modbus::demo::serve(), ..Default::default() };
                 let saved = SavedSession { name: "press-plc".into(), config: SessionConfig::Modbus(config) };
-                let id = self.add_session(bench, saved.clone());
-                if mode == Some("modbus-dialog") {
-                    let mut form = SessionForm::new(bench);
-                    form.fill(saved);
-                    self.dialog = Some(Dialog::Session(form));
-                } else {
-                    let ctx = self.ctx.clone();
-                    let session = self.session(id).unwrap();
-                    session.modbus.open_traffic();
-                    session.connect(&ctx);
+                let plc = self.add_session(bench, saved);
+                let session = self.session(plc).unwrap();
+                session.modbus.open_traffic();
+                session.connect(&ctx);
+                self.open(plc);
+                if mode != Some("modbus") {
+                    self.open(id);
                 }
-                self.open(id);
+            }
+            Some("modbus-dialog") => {
+                let config = ModbusConfig { link: modbus::Link::Rtu, ..Default::default() };
+                let mut form = SessionForm::new(bench);
+                form.fill(SavedSession { name: "press-plc".into(), config: SessionConfig::Modbus(config) });
+                self.dialog = Some(Dialog::Session(form));
             }
             Some("waiting") => self.set_active(bench, true),
             _ => {}
