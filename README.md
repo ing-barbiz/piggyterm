@@ -15,6 +15,10 @@ A sleek dark terminal for SSH, serial and RTT sessions on Windows.
 
 </div>
 
+## Download
+
+Get the zip from the [latest release](https://github.com/ing-barbiz/piggyterm/releases/latest), extract it and run `piggyterm.exe`. There is nothing to install. The program is not signed, so Windows may show a warning the first time: choose **More info > Run anyway**.
+
 ## Build
 
 The project builds with the GNU toolchain, which needs no Visual Studio:
