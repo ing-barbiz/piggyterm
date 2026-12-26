@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serialport::{DataBits, StopBits};
 
+use crate::modbus::{self, Block, Format, ModbusConfig, Registers, WordOrder};
 use crate::rtt::{Interface, Link, RttConfig, Search};
 use crate::serial::SerialConfig;
 use crate::session::{LineEnding, SavedSession, SessionConfig};
@@ -36,6 +37,7 @@ enum FileSession {
     Ssh(FileSsh),
     Serial(FileSerial),
     Rtt(FileRtt),
+    Modbus(FileModbus),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -156,6 +158,87 @@ impl TryFrom<FileRtt> for SavedSession {
     }
 }
 
+/// Only the fields that the kind of connection uses are written.
+#[derive(Serialize, Deserialize)]
+struct FileModbus {
+    name: String,
+    connection: modbus::Link,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    server: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    port: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    baud_rate: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parity: Option<Parity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stop_bits: Option<u8>,
+    timeout_ms: Option<u32>,
+    unit: Option<u8>,
+    registers: Option<Registers>,
+    start: Option<u16>,
+    count: Option<u16>,
+    every_ms: Option<u32>,
+    format: Option<Format>,
+    word_order: Option<WordOrder>,
+}
+
+impl FileModbus {
+    fn new(name: String, c: &ModbusConfig) -> Self {
+        let rtu = c.link == modbus::Link::Rtu;
+        Self {
+            name,
+            connection: c.link,
+            server: (!rtu).then(|| c.server.clone()),
+            port: rtu.then(|| c.serial.port.clone()),
+            baud_rate: rtu.then_some(c.serial.baud_rate),
+            parity: rtu.then(|| c.serial.parity.into()),
+            stop_bits: rtu.then(|| c.serial.stop_bits.into()),
+            timeout_ms: Some(c.timeout_ms),
+            unit: Some(c.block.unit),
+            registers: Some(c.block.registers),
+            start: Some(c.block.start),
+            count: Some(c.block.count),
+            every_ms: Some(c.every_ms),
+            format: Some(c.format),
+            word_order: Some(c.word_order),
+        }
+    }
+}
+
+impl TryFrom<FileModbus> for SavedSession {
+    type Error = String;
+
+    fn try_from(s: FileModbus) -> Result<Self, String> {
+        let default = ModbusConfig::default();
+        let stop_bits = s.stop_bits.unwrap_or(default_stop_bits());
+        let config = ModbusConfig {
+            link: s.connection,
+            server: s.server.unwrap_or_default(),
+            serial: SerialConfig {
+                port: s.port.unwrap_or_default(),
+                baud_rate: s.baud_rate.unwrap_or(default.serial.baud_rate),
+                parity: s.parity.unwrap_or_default().into(),
+                stop_bits: StopBits::try_from(stop_bits)
+                    .map_err(|_| format!("{}: {stop_bits} is not a valid number of stop bits", s.name))?,
+                ..default.serial
+            },
+            timeout_ms: s.timeout_ms.unwrap_or(default.timeout_ms),
+            block: Block {
+                unit: s.unit.unwrap_or(default.block.unit),
+                registers: s.registers.unwrap_or_default(),
+                start: s.start.unwrap_or(default.block.start),
+                count: s.count.unwrap_or(default.block.count),
+            },
+            every_ms: s.every_ms.unwrap_or(default.every_ms),
+            format: s.format.unwrap_or_default(),
+            word_order: s.word_order.unwrap_or_default(),
+        };
+        config.check().map_err(|e| format!("{}: {e}", s.name))?;
+        Ok(Self { name: s.name, config: SessionConfig::Modbus(config) })
+    }
+}
+
 fn default_ssh_port() -> u16 {
     22
 }
@@ -184,6 +267,26 @@ enum Parity {
     Odd,
 }
 
+impl From<serialport::Parity> for Parity {
+    fn from(parity: serialport::Parity) -> Self {
+        match parity {
+            serialport::Parity::None => Self::None,
+            serialport::Parity::Even => Self::Even,
+            serialport::Parity::Odd => Self::Odd,
+        }
+    }
+}
+
+impl From<Parity> for serialport::Parity {
+    fn from(parity: Parity) -> Self {
+        match parity {
+            Parity::None => Self::None,
+            Parity::Even => Self::Even,
+            Parity::Odd => Self::Odd,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum FlowControl {
@@ -208,17 +311,14 @@ impl From<&SavedSession> for FileSession {
                 });
             }
             SessionConfig::Rtt(c) => return Self::Rtt(FileRtt::new(session.name.clone(), c)),
+            SessionConfig::Modbus(c) => return Self::Modbus(FileModbus::new(session.name.clone(), c)),
         };
         Self::Serial(FileSerial {
             name: session.name.clone(),
             port: c.port.clone(),
             baud_rate: c.baud_rate,
             data_bits: c.data_bits.into(),
-            parity: match c.parity {
-                serialport::Parity::None => Parity::None,
-                serialport::Parity::Even => Parity::Even,
-                serialport::Parity::Odd => Parity::Odd,
-            },
+            parity: c.parity.into(),
             stop_bits: c.stop_bits.into(),
             flow_control: match c.flow_control {
                 serialport::FlowControl::None => FlowControl::None,
@@ -239,16 +339,13 @@ impl TryFrom<FileSession> for SavedSession {
             FileSession::Serial(s) => s,
             FileSession::Ssh(s) => return s.try_into(),
             FileSession::Rtt(s) => return s.try_into(),
+            FileSession::Modbus(s) => return s.try_into(),
         };
         let bits = |what: &str, value: u8| format!("{}: {value} is not a valid number of {what}", s.name);
         let config = SerialConfig {
             baud_rate: s.baud_rate,
             data_bits: DataBits::try_from(s.data_bits).map_err(|_| bits("data bits", s.data_bits))?,
-            parity: match s.parity {
-                Parity::None => serialport::Parity::None,
-                Parity::Even => serialport::Parity::Even,
-                Parity::Odd => serialport::Parity::Odd,
-            },
+            parity: s.parity.into(),
             stop_bits: StopBits::try_from(s.stop_bits).map_err(|_| bits("stop bits", s.stop_bits))?,
             flow_control: match s.flow_control {
                 FlowControl::None => serialport::FlowControl::None,
@@ -424,6 +521,34 @@ pub mod tests {
         let sessions = [probe, exact, tcp].map(|c| SavedSession { name: "rtt".into(), config: SessionConfig::Rtt(c) });
         let text = serialize(sessions.iter());
         assert_eq!(parse(&text).unwrap(), sessions, "{text}");
+    }
+
+    #[test]
+    fn modbus_sessions_survive_a_round_trip() {
+        let serial = SerialConfig {
+            port: "COM4".into(),
+            baud_rate: 19200,
+            parity: serialport::Parity::Even,
+            stop_bits: StopBits::Two,
+            ..ModbusConfig::default().serial
+        };
+        let rtu = ModbusConfig { link: modbus::Link::Rtu, serial, timeout_ms: 200, ..Default::default() };
+        let tcp = ModbusConfig {
+            server: "10.0.0.5".into(),
+            block: Block { unit: 3, registers: Registers::DiscreteInputs, start: 100, count: 20 },
+            every_ms: 500,
+            format: Format::Float32,
+            word_order: WordOrder::LowFirst,
+            ..Default::default()
+        };
+        let sessions = [rtu, tcp].map(|c| SavedSession { name: "plc".into(), config: SessionConfig::Modbus(c) });
+        let text = serialize(sessions.iter());
+        assert_eq!(parse(&text).unwrap(), sessions, "{text}");
+
+        let short = "[[session]]\ntype = \"modbus\"\nname = \"a\"\nconnection = \"tcp\"\nserver = \"plc\"\n";
+        let expected = ModbusConfig { server: "plc".into(), ..Default::default() };
+        assert_eq!(parse(short).unwrap()[0].config, SessionConfig::Modbus(expected));
+        assert!(parse(&format!("{short}count = 126")).is_err());
     }
 
     #[test]

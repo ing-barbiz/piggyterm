@@ -3,13 +3,13 @@
 
 # piggyterm
 
-A sleek dark terminal for SSH, serial and RTT sessions on Windows.
+A sleek dark terminal for SSH, serial, RTT and Modbus sessions on Windows.
 
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-ff9db0?style=flat-square"></a>
   <a href="https://www.rust-lang.org"><img alt="Made with Rust" src="https://img.shields.io/badge/made_with-Rust-ff9db0?style=flat-square&logo=rust&logoColor=white"></a>
   <a href="https://github.com/emilk/egui"><img alt="Interface: egui" src="https://img.shields.io/badge/interface-egui-ff9db0?style=flat-square"></a>
   <a href="#build"><img alt="Platform: Windows" src="https://img.shields.io/badge/platform-Windows-ff9db0?style=flat-square"></a>
-  <a href="#collections"><img alt="Sessions: SSH, serial, RTT" src="https://img.shields.io/badge/sessions-SSH_%7C_serial_%7C_RTT-ff9db0?style=flat-square"></a>
+  <a href="#collections"><img alt="Sessions: SSH, serial, RTT, Modbus" src="https://img.shields.io/badge/sessions-SSH_%7C_serial_%7C_RTT_%7C_Modbus-ff9db0?style=flat-square"></a>
 
   <img src="assets/screenshot.png" width="800" alt="piggyterm connected to a target over RTT">
 
@@ -88,6 +88,30 @@ line_ending = "lf"      # added by the send field: lf, cr, cr_lf, none
 
 With `connection = "tcp"`, only `server = "localhost:19021"` is needed: the server chooses the target and where to search.
 
+Modbus sessions look like this:
+
+```toml
+[[session]]
+type = "modbus"
+name = "press-plc"
+connection = "tcp"          # tcp, rtu
+server = "192.168.1.10"     # port 502 unless you add another, such as :1502
+# With connection = "rtu", instead of server:
+# port = "COM4"
+# baud_rate = 9600
+# parity = "none"           # none, even, odd
+# stop_bits = 1
+# Optional, with these defaults:
+timeout_ms = 1000
+unit = 1
+registers = "holding"       # holding, input, coils, discrete_inputs
+start = 0
+count = 10
+every_ms = 1000
+format = "uint16"           # uint16, int16, binary, uint32, int32, float32
+word_order = "high_first"   # high_first, low_first
+```
+
 Which collections are on Auto is stored in `%APPDATA%\piggyterm\settings.toml`, not in the shared files.
 
 ## SSH
@@ -103,6 +127,14 @@ Which collections are on Auto is stored in `%APPDATA%\piggyterm\settings.toml`, 
 This applies to serial and RTT sessions.
 
 Write a line in the field below the terminal and press Enter. The list beside it picks the line ending, and the up arrow brings back sent lines. Typing in the terminal itself sends each key at once. Either way the terminal shows only what the device sends back. Over RTT, the firmware must read the channel of the session.
+
+## Modbus
+
+A Modbus session is a client. It reads one block of registers at regular intervals and shows it in a table.
+
+- **What to read** is chosen above the table, and takes effect without connecting again. Addresses are counted from 0, so holding register 40001 is 0.
+- **To write** a coil or a holding register, click its value, type the new one and press Enter. Escape cancels. A write is sent once and never repeated, and the block is read again after it. One register is written with function 6, and 32-bit values with function 16.
+- **Traffic** shows the bytes sent and received. This is also what the log saves.
 
 ## RTT probes
 

@@ -11,6 +11,7 @@ use eframe::egui::{
 use crate::connection::{Ask, Connection, Status};
 use crate::dialogs::{self, Answer, Dialog, Id, SessionForm};
 use crate::log::{Log, Target};
+use crate::modbus::{self, ModbusConfig};
 use crate::session::{LINE_ENDINGS, LineEnding, SavedSession, SessionConfig};
 use crate::ssh::{Local, config_file};
 use crate::storage::{self, Settings};
@@ -36,6 +37,8 @@ struct Session {
     log: bool,
     /// Whether the user has seen the question that stopped the connection.
     asked: bool,
+    /// Used by Modbus sessions only.
+    modbus: modbus::view::Panel,
 }
 
 /// The send field of a session.
@@ -54,7 +57,8 @@ impl Session {
         self.asked = false;
         // Stops the old worker first, so that it releases the port.
         self.connection = None;
-        let open = move || config.open(&local, secret.as_deref());
+        let table = self.modbus.restart(&modbus_config(&config));
+        let open = move || config.open(&local, secret.as_deref(), &table);
         self.connection = Some(Connection::start(self.terminal.clone(), open, retry, move || ctx.request_repaint()));
     }
 
@@ -101,6 +105,11 @@ pub struct App {
     had_focus: bool,
 }
 
+/// The settings of a Modbus session, or the usual ones for sessions that do not use them.
+fn modbus_config(config: &SessionConfig) -> ModbusConfig {
+    if let SessionConfig::Modbus(config) = config { config.clone() } else { ModbusConfig::default() }
+}
+
 fn send_field_id() -> egui::Id {
     egui::Id::unique("send-field")
 }
@@ -145,7 +154,7 @@ enum Action {
 }
 
 impl App {
-    /// Handles `--demo`, optionally followed by `dialog`, `rtt`, `target`, `collection`, `send` or `waiting`, in debug builds.
+    /// Handles `--demo`, optionally followed by `dialog`, `rtt`, `target`, `collection`, `send`, `modbus` or `waiting`, in debug builds.
     pub fn from_args(ctx: &egui::Context) -> Self {
         if cfg!(debug_assertions) {
             let mut args = std::env::args().skip_while(|a| a != "--demo");
@@ -295,6 +304,25 @@ impl App {
                 self.session(id).unwrap().log = mode == Some("log");
                 self.update_logs();
                 self.session(id).unwrap().connect(&ctx);
+                self.open(id);
+            }
+            Some("modbus" | "modbus-dialog") => {
+                let mut config = ModbusConfig { server: modbus::demo::serve(), ..Default::default() };
+                if mode == Some("modbus-dialog") {
+                    config.link = modbus::Link::Rtu;
+                }
+                let saved = SavedSession { name: "press-plc".into(), config: SessionConfig::Modbus(config) };
+                let id = self.add_session(bench, saved.clone());
+                if mode == Some("modbus-dialog") {
+                    let mut form = SessionForm::new(bench);
+                    form.fill(saved);
+                    self.dialog = Some(Dialog::Session(form));
+                } else {
+                    let ctx = self.ctx.clone();
+                    let session = self.session(id).unwrap();
+                    session.modbus.open_traffic();
+                    session.connect(&ctx);
+                }
                 self.open(id);
             }
             Some("waiting") => self.set_active(bench, true),
@@ -474,6 +502,7 @@ impl App {
         let terminal = Arc::new(Mutex::new(Terminal::new(saved.config.lf_is_newline())));
         Session {
             id: self.id(),
+            modbus: modbus::view::Panel::new(&modbus_config(&saved.config)),
             saved,
             terminal,
             connection: None,
@@ -1139,18 +1168,26 @@ impl App {
     }
 
     fn set_line_ending(&mut self, id: Id, ending: LineEnding) {
-        if self.session(id).is_none_or(|s| s.saved.config.line_ending() == Some(ending)) {
-            return;
+        if let Some(mut config) = self.session(id).map(|s| s.saved.config.clone()) {
+            config.set_line_ending(ending);
+            self.set_config(id, config);
         }
-        let Some(group) = self.group_of(id).map(|g| g.id) else { return };
+    }
+
+    /// Saves settings that do not need a new connection. Returns whether they changed.
+    fn set_config(&mut self, id: Id, config: SessionConfig) -> bool {
+        if self.session(id).is_none_or(|s| s.saved.config == config) {
+            return false;
+        }
+        let Some(group) = self.group_of(id).map(|g| g.id) else { return false };
         if !self.can_edit(group) {
-            return;
+            return false;
         }
         // Reloading may have removed it.
-        if let Some(session) = self.session(id) {
-            session.saved.config.set_line_ending(ending);
-            self.save(group);
-        }
+        let Some(session) = self.session(id) else { return false };
+        session.saved.config = config;
+        self.save(group);
+        true
     }
 
     fn content(&mut self, ui: &mut egui::Ui) {
@@ -1168,6 +1205,16 @@ impl App {
             });
             return;
         };
+        if let SessionConfig::Modbus(config) = &session.saved.config {
+            let (id, connected) = (session.id, session.status() == Status::Connected);
+            let show = |ui: &mut egui::Ui| session.modbus.show(ui, config, connected, &session.terminal);
+            let config = ui.push_id(id, show).inner;
+            self.focus_terminal &= blocked;
+            if self.set_config(id, SessionConfig::Modbus(config.clone())) {
+                self.session(id).unwrap().modbus.apply(&config);
+            }
+            return;
+        }
         let typed = ui.push_id(session.id, |ui| session.terminal.lock().unwrap().show(ui, &mut focus)).inner;
         if !typed.is_empty() && !blocked {
             if let Some(connection) = &session.connection {
@@ -1867,6 +1914,88 @@ mod tests {
         target.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         target.read_exact(&mut received).unwrap();
         assert_eq!(String::from_utf8(received).unwrap(), expected);
+    }
+
+    #[test]
+    fn modbus_tables_work_with_the_mouse() {
+        let mut h = Harness::new();
+        let drafts = h.app.drafts();
+        let config = ModbusConfig { server: modbus::demo::serve(), every_ms: 10, ..Default::default() };
+        let mut form = SessionForm::new(drafts);
+        form.fill(SavedSession { name: "plc".into(), config: SessionConfig::Modbus(config) });
+        h.app.submit_session(form);
+        let id = h.app.current.unwrap();
+        let read = |h: &mut Harness, what: &str, right: &dyn Fn(&[u16]) -> bool| {
+            wait(what, || {
+                h.frame(vec![]);
+                h.app.session(id).unwrap().modbus.values().is_some_and(|v| right(&v))
+            });
+        };
+        read(&mut h, "values", &|v| v[2] == 0);
+        // The value at address 2: a click selects it, so typing replaces it.
+        h.click(egui::pos2(396.0, 265.0));
+        h.text("55");
+        h.key(Key::Enter, Modifiers::NONE);
+        read(&mut h, "write", &|v| v[..4] == [230, 1500, 55, 65535]);
+
+        let count = egui::pos2(616.0, 104.0);
+        for (typed, expected) in [("3", 3), ("126", 3)] {
+            h.click(count);
+            h.key(Key::A, Modifiers::COMMAND);
+            h.text(typed);
+            h.key(Key::Enter, Modifiers::NONE);
+            h.frame(vec![]);
+            let SessionConfig::Modbus(config) = &h.app.session(id).unwrap().saved.config else { panic!() };
+            assert_eq!(config.block.count, expected, "after typing {typed}");
+        }
+        read(&mut h, "shorter block", &|v| v.len() == 3);
+        assert_eq!(h.app.session(id).unwrap().status(), Status::Connected);
+    }
+
+    #[test]
+    fn modbus_values_can_be_read_and_written() {
+        let mut h = Harness::new();
+        let drafts = h.app.drafts();
+        let config = ModbusConfig { server: modbus::demo::serve(), every_ms: 10, ..Default::default() };
+        let mut form = SessionForm::new(drafts);
+        form.fill(SavedSession { name: "plc".into(), config: SessionConfig::Modbus(config.clone()) });
+        h.app.submit_session(form);
+        let id = h.app.current.unwrap();
+        let read = |h: &mut Harness, what: &str, right: &dyn Fn(&[u16]) -> bool| {
+            wait(what, || {
+                h.frame(vec![]);
+                h.app.session(id).unwrap().modbus.values().is_some_and(|v| right(&v))
+            });
+        };
+        read(&mut h, "values", &|v| v.len() == 10 && v[..4] == [230, 1500, 0, 65535]);
+
+        let write = |h: &mut Harness, text: &str| {
+            h.app.session(id).unwrap().modbus.edit(2);
+            h.frame(vec![]);
+            h.frame(vec![]);
+            h.text(text);
+        };
+        write(&mut h, "77");
+        h.key(Key::Escape, Modifiers::NONE);
+        write(&mut h, "100");
+        h.key(Key::Enter, Modifiers::NONE);
+        read(&mut h, "write", &|v| {
+            assert_ne!(v[2], 77, "Escape must not write");
+            v[2] == 100
+        });
+
+        // Another block is read over the same connection.
+        let block = modbus::Block { registers: modbus::Registers::Coils, count: 3, ..config.block };
+        let config = ModbusConfig { block, ..config };
+        assert!(h.app.set_config(id, SessionConfig::Modbus(config.clone())));
+        h.app.session(id).unwrap().modbus.apply(&config);
+        read(&mut h, "coils", &|v| v == [0, 1, 0]);
+        write(&mut h, "1");
+        h.key(Key::Enter, Modifiers::NONE);
+        read(&mut h, "coil", &|v| v == [0, 1, 1]);
+        let traffic = h.app.session(id).unwrap().terminal.lock().unwrap().text();
+        assert_eq!(traffic.matches("Connected").count(), 0);
+        assert!(traffic.contains("> 0") && traffic.contains("< 0"), "{traffic}");
     }
 
     #[test]

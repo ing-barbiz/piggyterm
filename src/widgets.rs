@@ -22,6 +22,13 @@ pub fn choice<T: Copy + PartialEq>(ui: &mut egui::Ui, id: &str, value: &mut T, o
     });
 }
 
+/// A list of numbers. One that comes from an edited file is offered too.
+pub fn number(ui: &mut egui::Ui, id: &str, value: &mut u32, options: &[u32], unit: &str) {
+    let extra = Some(*value).filter(|v| !options.contains(v));
+    let options: Vec<_> = options.iter().copied().chain(extra).map(|n| (n, format!("{n}{unit}"))).collect();
+    choice(ui, id, value, &options);
+}
+
 /// The Auto switch of a collection, which connects its sessions.
 pub fn switch(ui: &mut egui::Ui, on: bool, name: &str) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(78.0, 30.0), Sense::click());

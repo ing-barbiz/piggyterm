@@ -221,7 +221,8 @@ impl Worker {
     }
 }
 
-fn is_idle(e: &io::Error) -> bool {
+/// Nothing to read or write right now.
+pub fn is_idle(e: &io::Error) -> bool {
     matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::Interrupted)
 }
 

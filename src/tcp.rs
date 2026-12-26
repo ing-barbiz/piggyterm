@@ -1,16 +1,18 @@
-//! RTT servers, such as J-Link (port 19021), J-Link GDB Server and OpenOCD.
+//! Plain TCP connections, for RTT servers and Modbus TCP devices.
 
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
-use super::IDLE;
 use crate::connection::Port;
+
+const IDLE: Duration = Duration::from_millis(5);
 
 /// Not blocking, because short read timeouts are rounded up a lot on Windows.
 struct TcpPort(TcpStream);
 
-pub fn open(server: &str) -> Result<Box<dyn Port>, String> {
+/// `what` names the other side in error messages.
+pub fn open(server: &str, what: &str) -> Result<Box<dyn Port>, String> {
     let addresses = server.to_socket_addrs().map_err(|e| format!("Cannot find {server}: {e}"))?;
     let mut problem = format!("Cannot find {server}");
     // localhost is both IPv6 and IPv4, and servers often listen on one of them.
@@ -21,7 +23,7 @@ pub fn open(server: &str) -> Result<Box<dyn Port>, String> {
                 return Ok(Box::new(TcpPort(stream)));
             }
             Err(e) if matches!(e.kind(), ErrorKind::ConnectionRefused | ErrorKind::TimedOut) => {
-                problem = format!("No RTT server at {server}");
+                problem = format!("No {what} at {server}");
             }
             Err(e) => problem = format!("Cannot connect to {server}: {e}"),
         }

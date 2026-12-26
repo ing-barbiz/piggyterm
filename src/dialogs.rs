@@ -3,6 +3,7 @@
 use eframe::egui::{self, Align, CornerRadius, Frame, Key, Layout, Margin, RichText};
 use serialport::{DataBits, StopBits};
 
+use crate::modbus::{self, ModbusConfig};
 use crate::rtt::{self, Link, ProbeInfo, RttConfig, Search};
 use crate::serial::{self, SerialConfig};
 use crate::session::{SavedSession, SessionConfig};
@@ -10,7 +11,7 @@ use crate::ssh::config_file::Host;
 use crate::ssh::{self, Auth, SshConfig};
 use crate::storage;
 use crate::theme;
-use crate::widgets::{arrow, choice, primary};
+use crate::widgets::{arrow, choice, number, primary};
 
 pub type Id = u64;
 
@@ -49,6 +50,7 @@ enum Kind {
     Ssh,
     Serial,
     Rtt,
+    Modbus,
 }
 
 /// Keeps the settings of every kind, so that switching between them loses nothing.
@@ -63,6 +65,7 @@ pub struct SessionForm {
     pub hosts: Vec<Host>,
     serial: SerialConfig,
     rtt: RttConfig,
+    modbus: ModbusConfig,
     ports: Vec<serial::PortInfo>,
     /// The probes found, and the kind of link they were listed for.
     probes: Option<(Link, Vec<ProbeInfo>)>,
@@ -81,6 +84,10 @@ impl SessionForm {
             ssh: SshConfig::default(),
             ssh_port: "22".into(),
             hosts: Vec::new(),
+            modbus: ModbusConfig {
+                serial: SerialConfig { port: port.clone(), ..ModbusConfig::default().serial },
+                ..Default::default()
+            },
             serial: SerialConfig { port, ..Default::default() },
             rtt: RttConfig::default(),
             ports,
@@ -106,6 +113,7 @@ impl SessionForm {
             }
             SessionConfig::Serial(config) => (self.kind, self.serial) = (Kind::Serial, config),
             SessionConfig::Rtt(config) => (self.kind, self.rtt) = (Kind::Rtt, config),
+            SessionConfig::Modbus(config) => (self.kind, self.modbus) = (Kind::Modbus, config),
         }
     }
 
@@ -123,6 +131,12 @@ impl SessionForm {
                     *text = text.trim().to_owned();
                 }
                 SessionConfig::Rtt(c)
+            }
+            Kind::Modbus => {
+                let mut c = self.modbus.clone();
+                c.server = c.server.trim().to_owned();
+                c.serial.port = c.serial.port.trim().to_owned();
+                SessionConfig::Modbus(c)
             }
         };
         let name = match self.name.trim() {
@@ -149,6 +163,7 @@ impl SessionForm {
             Kind::Serial if self.serial.port.trim().is_empty() => Err("Enter the port".into()),
             Kind::Serial => Ok(()),
             Kind::Rtt => self.rtt.check(),
+            Kind::Modbus => self.modbus.check(),
         }
     }
 }
@@ -290,10 +305,10 @@ fn text_or_list(
 }
 
 fn session_fields(ui: &mut egui::Ui, form: &mut SessionForm, groups: &[(Id, String)]) {
-    ui.columns(3, |columns| {
-        for (ui, (kind, name)) in
-            columns.iter_mut().zip([(Kind::Ssh, "SSH"), (Kind::Serial, "Serial"), (Kind::Rtt, "RTT")])
-        {
+    const KINDS: [(Kind, &str); 4] =
+        [(Kind::Ssh, "SSH"), (Kind::Serial, "Serial"), (Kind::Rtt, "RTT"), (Kind::Modbus, "Modbus")];
+    ui.columns(KINDS.len(), |columns| {
+        for (ui, (kind, name)) in columns.iter_mut().zip(KINDS) {
             let selected = form.kind == kind;
             let color = if selected { theme::PANEL } else { theme::TEXT };
             let fill = if selected { theme::PINK } else { theme::CONTROL };
@@ -325,6 +340,13 @@ fn session_fields(ui: &mut egui::Ui, form: &mut SessionForm, groups: &[(Id, Stri
         Kind::Rtt => {
             grid("rtt-form").show(ui, |ui| rtt_fields(ui, &mut form.rtt, &mut form.probes, &mut form.search));
             &mut form.rtt.lf_is_newline
+        }
+        Kind::Modbus => {
+            grid("modbus-form").show(ui, |ui| modbus_fields(ui, &mut form.modbus, &mut form.ports));
+            ui.add_space(6.0);
+            let note = "Choose which registers to read once the session is open.";
+            ui.label(RichText::new(note).small().color(theme::MUTED));
+            return;
         }
     };
     ui.add_space(6.0);
@@ -391,14 +413,7 @@ fn ssh_fields(ui: &mut egui::Ui, form: &mut SessionForm) {
     ui.end_row();
 }
 
-/// A list of numbers. One that comes from an edited file is offered too.
-fn number(ui: &mut egui::Ui, id: &str, value: &mut u32, options: &[u32], unit: &str) {
-    let extra = Some(*value).filter(|v| !options.contains(v));
-    let options: Vec<_> = options.iter().copied().chain(extra).map(|n| (n, format!("{n}{unit}"))).collect();
-    choice(ui, id, value, &options);
-}
-
-fn serial_fields(ui: &mut egui::Ui, config: &mut SerialConfig, ports: &mut Vec<serial::PortInfo>) {
+fn port_field(ui: &mut egui::Ui, config: &mut SerialConfig, ports: &mut Vec<serial::PortInfo>) {
     field(ui, "Port", |ui| {
         let opened = text_or_list(ui, &mut config.port, "COM3", "Available ports", |ui, text| {
             if ports.is_empty() {
@@ -414,6 +429,47 @@ fn serial_fields(ui: &mut egui::Ui, config: &mut SerialConfig, ports: &mut Vec<s
             *ports = serial::available_ports();
         }
     });
+}
+
+fn parity_field(ui: &mut egui::Ui, config: &mut SerialConfig) {
+    field(ui, "Parity", |ui| {
+        choice(ui, "parity", &mut config.parity, &serial::PARITIES.map(|(v, n)| (v, n.into())));
+    });
+}
+
+fn stop_bits_field(ui: &mut egui::Ui, config: &mut SerialConfig) {
+    field(ui, "Stop bits", |ui| {
+        choice(ui, "stop", &mut config.stop_bits, &[(StopBits::One, "1".into()), (StopBits::Two, "2".into())]);
+    });
+}
+
+fn modbus_fields(ui: &mut egui::Ui, config: &mut ModbusConfig, ports: &mut Vec<serial::PortInfo>) {
+    field(ui, "Connection", |ui| {
+        choice(ui, "modbus-link", &mut config.link, &modbus::LINKS.map(|(v, n)| (v, n.into())));
+    });
+    if config.link == modbus::Link::Tcp {
+        field(ui, "Server", |ui| {
+            text_edit(&mut config.server).hint_text("192.168.1.10:502").desired_width(WIDTH).show(ui);
+        });
+        ui.end_row();
+    } else {
+        port_field(ui, &mut config.serial, ports);
+        ui.end_row();
+        field(ui, "Baud rate", |ui| {
+            number(ui, "modbus-baud", &mut config.serial.baud_rate, &modbus::BAUD_RATES, "");
+        });
+        parity_field(ui, &mut config.serial);
+        ui.end_row();
+        stop_bits_field(ui, &mut config.serial);
+    }
+    field(ui, "Wait for answers", |ui| {
+        number(ui, "modbus-timeout", &mut config.timeout_ms, &modbus::TIMEOUTS, " ms");
+    });
+    ui.end_row();
+}
+
+fn serial_fields(ui: &mut egui::Ui, config: &mut SerialConfig, ports: &mut Vec<serial::PortInfo>) {
+    port_field(ui, config, ports);
     field(ui, "Baud rate", |ui| {
         number(ui, "baud", &mut config.baud_rate, &serial::BAUD_RATES, "");
     });
@@ -421,13 +477,9 @@ fn serial_fields(ui: &mut egui::Ui, config: &mut SerialConfig, ports: &mut Vec<s
     field(ui, "Data bits", |ui| {
         choice(ui, "data", &mut config.data_bits, &[(DataBits::Eight, "8".into()), (DataBits::Seven, "7".into())]);
     });
-    field(ui, "Parity", |ui| {
-        choice(ui, "parity", &mut config.parity, &serial::PARITIES.map(|(v, n)| (v, n.into())));
-    });
+    parity_field(ui, config);
     ui.end_row();
-    field(ui, "Stop bits", |ui| {
-        choice(ui, "stop", &mut config.stop_bits, &[(StopBits::One, "1".into()), (StopBits::Two, "2".into())]);
-    });
+    stop_bits_field(ui, config);
     field(ui, "Flow control", |ui| {
         choice(ui, "flow", &mut config.flow_control, &serial::FLOW_CONTROLS.map(|(v, n)| (v, n.into())));
     });

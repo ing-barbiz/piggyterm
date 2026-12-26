@@ -2,7 +2,6 @@
 
 mod jlink;
 mod probe;
-mod tcp;
 mod terminals;
 
 use std::io;
@@ -130,7 +129,7 @@ impl RttConfig {
         match self.link {
             Link::JLink => jlink::open(self),
             Link::Probe => probe::open(self),
-            Link::Tcp => tcp::open(&self.server),
+            Link::Tcp => crate::tcp::open(&self.server, "RTT server"),
         }
         .map(|port| Box::new(terminals::Labeled::new(port)) as Box<dyn Port>)
         .map_err(io::Error::other)
