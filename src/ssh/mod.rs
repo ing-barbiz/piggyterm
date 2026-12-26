@@ -1,7 +1,6 @@
 //! SSH sessions.
 
 pub mod config_file;
-pub mod credentials;
 
 use std::collections::VecDeque;
 use std::future::Future;
@@ -22,6 +21,7 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::time::timeout;
 
 use crate::connection::{Ask, Halt, Port};
+use crate::platform::{self, credentials};
 
 const CONNECT_TIME: Duration = Duration::from_secs(10);
 /// Agents can wait for the user to confirm.
@@ -401,20 +401,12 @@ async fn rsa_hash(handle: &Handle<Client>, key: &PublicKey) -> io::Result<Option
     Ok(handle.best_supported_rsa_hash().await.map_err(other)?.unwrap_or(Some(HashAlg::Sha256)))
 }
 
-type Agent = AgentClient<Box<dyn AgentStream + Send + Unpin>>;
+pub type Agent = AgentClient<Box<dyn AgentStream + Send + Unpin>>;
 
 async fn login_with_agent(handle: &mut Handle<Client>, config: &SshConfig, local: &Local) -> io::Result<()> {
-    let mut agents: Vec<Agent> = Vec::new();
-    if local.system {
-        if let Ok(agent) = AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent").await {
-            agents.push(agent.dynamic());
-        }
-        if let Ok(agent) = AgentClient::connect_pageant().await {
-            agents.push(agent.dynamic());
-        }
-    }
+    let mut agents = if local.system { platform::ssh_agents().await } else { Vec::new() };
     if agents.is_empty() {
-        return Err(other("No SSH agent is running. Start the OpenSSH agent or Pageant"));
+        return Err(other(platform::NO_AGENT));
     }
     let mut tried = false;
     for agent in &mut agents {

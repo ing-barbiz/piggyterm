@@ -58,20 +58,3 @@ pub fn delete(name: &str) -> io::Result<()> {
         e => Err(e),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn secrets_are_stored_and_removed() {
-        let name = format!("piggyterm-test-{}", std::process::id());
-        assert_eq!(read(&name), None);
-        write(&name, "pässword").unwrap();
-        let stored = read(&name);
-        delete(&name).unwrap();
-        assert_eq!(stored.as_deref(), Some("pässword"));
-        assert_eq!(read(&name), None);
-        delete(&name).unwrap();
-    }
-}

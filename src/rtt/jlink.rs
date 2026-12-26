@@ -2,7 +2,6 @@
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::io::{self, ErrorKind, Read, Write};
-use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -10,6 +9,7 @@ use libloading::Library;
 
 use super::{IDLE, Interface, ProbeInfo, RttConfig, SEARCH_TIME, Search, parse_number, parse_ranges};
 use crate::connection::Port;
+use crate::platform;
 
 const USB: c_int = 1;
 const RTT_START: u32 = 0;
@@ -104,24 +104,9 @@ fn dll() -> Result<&'static Dll, String> {
     if let Some(dll) = DLL.get() {
         return Ok(dll);
     }
-    let path = find().ok_or("J-Link software not found. Install it from segger.com")?;
+    let path = platform::jlink_library().ok_or("J-Link software not found. Install it from segger.com")?;
     let loaded = Dll::load(&path).map_err(|e| format!("Cannot load {}: {e}", path.display()))?;
     Ok(DLL.get_or_init(|| loaded))
-}
-
-fn find() -> Option<PathBuf> {
-    const FILE: &str = "JLink_x64.dll";
-    let registered = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
-        .open_subkey(r"Software\SEGGER\J-Link")
-        .and_then(|key| key.get_value::<String, _>("InstallPath"))
-        .map(|dir| PathBuf::from(dir).join(FILE));
-    if let Some(path) = registered.ok().filter(|p| p.is_file()) {
-        return Some(path);
-    }
-    let root = PathBuf::from(std::env::var_os("ProgramFiles")?).join("SEGGER");
-    let dirs = std::fs::read_dir(root).ok()?.filter_map(|e| Some(e.ok()?.path().join(FILE)));
-    // The folder names end with the version.
-    dirs.filter(|p| p.is_file()).max()
 }
 
 pub fn probes() -> Vec<ProbeInfo> {
@@ -356,7 +341,7 @@ mod tests {
     /// Needs the SEGGER software, but no probe. It never opens one.
     #[test]
     fn installed_dll_answers() {
-        if find().is_none() {
+        if platform::jlink_library().is_none() {
             return eprintln!("skipped: no J-Link software");
         }
         let targets = targets();

@@ -12,6 +12,7 @@ use crate::connection::{Ask, Connection, Status};
 use crate::dialogs::{self, Answer, Dialog, Id, SessionForm};
 use crate::log::{Log, Target};
 use crate::modbus::{self, ModbusConfig};
+use crate::platform::{self, SHORTCUT, SHORTCUT_NAME};
 use crate::session::{LINE_ENDINGS, LineEnding, SavedSession, SessionConfig};
 use crate::ssh::{Local, config_file};
 use crate::storage::{self, Settings};
@@ -19,9 +20,8 @@ use crate::terminal::Terminal;
 use crate::theme;
 use crate::widgets::{arrow, choice, dot, logo, primary, quiet, switch};
 
-const CTRL_SHIFT: Modifiers = Modifiers { ctrl: true, shift: true, ..Modifiers::NONE };
-const NEW_SESSION: KeyboardShortcut = KeyboardShortcut::new(CTRL_SHIFT, Key::T);
-const CLOSE_TAB: KeyboardShortcut = KeyboardShortcut::new(CTRL_SHIFT, Key::W);
+const NEW_SESSION: KeyboardShortcut = KeyboardShortcut::new(SHORTCUT, Key::T);
+const CLOSE_TAB: KeyboardShortcut = KeyboardShortcut::new(SHORTCUT, Key::W);
 const NEXT_TAB: KeyboardShortcut = KeyboardShortcut::new(Modifiers::CTRL, Key::Tab);
 
 struct Session {
@@ -165,12 +165,12 @@ impl App {
                 return app;
             }
         }
-        let root = std::env::var_os("APPDATA").map(|dir| PathBuf::from(dir).join("piggyterm"));
+        let root = platform::data_dir();
         let missing = root.is_none();
         let local = Local::new(root.as_deref().unwrap_or(&std::env::temp_dir()));
         let mut app = Self::new(ctx, root, local);
         if missing {
-            app.notice = Some("The APPDATA folder is not available, so nothing will be saved".into());
+            app.notice = Some("The folder for the data is not available, so nothing will be saved".into());
         }
         app
     }
@@ -636,18 +636,15 @@ impl App {
         let Some(group) = self.group_of(id).map(|g| g.name.clone()) else { return };
         let name = self.session(id).unwrap().saved.name.clone();
         let target = Target::new(&self.log_dir, &group, &name);
-        let mut explorer = std::process::Command::new("explorer");
         let file = target.file();
-        if file.is_file() {
-            use std::os::windows::process::CommandExt;
-            // Explorer wants the quotes around the path only.
-            explorer.raw_arg(format!("/select,\"{}\"", file.display()));
+        let shown = if file.is_file() {
+            platform::show_file(&file)
         } else {
             let dir = if target.dir.is_dir() { target.dir } else { self.log_dir.clone() };
             let _ = std::fs::create_dir_all(&dir);
-            explorer.arg(dir);
-        }
-        if let Err(e) = explorer.spawn() {
+            platform::show_folder(&dir)
+        };
+        if let Err(e) = shown {
             self.notice = Some(format!("Cannot open the folder: {e}"));
         }
     }
@@ -820,8 +817,7 @@ impl App {
                 let Some(dir) = self.collections_dir() else {
                     return;
                 };
-                let opened = std::fs::create_dir_all(&dir)
-                    .and_then(|()| std::process::Command::new("explorer").arg(&dir).spawn());
+                let opened = std::fs::create_dir_all(&dir).and_then(|()| platform::show_folder(&dir));
                 if let Err(e) = opened {
                     self.notice = Some(format!("Cannot open the folder: {e}"));
                 }
@@ -844,7 +840,7 @@ impl App {
             ui.label(RichText::new("piggyterm").size(16.0).strong());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let add = Button::new(RichText::new("+").size(18.0).color(theme::PINK));
-                if ui.add_sized([34.0, 34.0], add).on_hover_text("New session (Ctrl+Shift+T)").clicked() {
+                if ui.add_sized([34.0, 34.0], add).on_hover_text(format!("New session ({SHORTCUT_NAME}T)")).clicked() {
                     action = Some(Action::NewSession(self.drafts()));
                 }
             });
@@ -1037,9 +1033,9 @@ impl App {
                         open = Some(*id);
                     }
                     let hint = if group.active {
-                        "Close, and stay connected (Ctrl+Shift+W)"
+                        format!("Close, and stay connected ({SHORTCUT_NAME}W)")
                     } else {
-                        "Close and disconnect (Ctrl+Shift+W)"
+                        format!("Close and disconnect ({SHORTCUT_NAME}W)")
                     };
                     let x = ui.add_sized([28.0, 34.0], quiet("×")).on_hover_text(hint);
                     if x.clicked() || tab.middle_clicked() {
@@ -1729,7 +1725,7 @@ mod tests {
     #[test]
     fn dialog_blocks_the_terminal() {
         let mut h = Harness::new();
-        h.key(Key::T, CTRL_SHIFT);
+        h.key(Key::T, SHORTCUT);
         assert!(h.app.dialog.is_some());
         h.frame(vec![]);
         h.text("hidden");

@@ -82,6 +82,8 @@ pub fn available_ports() -> Vec<PortInfo> {
     let mut ports: Vec<_> = serialport::available_ports()
         .unwrap_or_default()
         .into_iter()
+        // macOS lists every port twice, and these wait for a carrier signal.
+        .filter(|p| !p.port_name.starts_with("/dev/tty."))
         .map(|p| PortInfo {
             description: match p.port_type {
                 serialport::SerialPortType::UsbPort(usb) => usb.product.unwrap_or_default(),

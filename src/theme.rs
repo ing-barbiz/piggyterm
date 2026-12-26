@@ -115,14 +115,14 @@ pub fn install(ctx: &egui::Context) {
     });
 }
 
-/// Uses the fonts shipped with Windows, falling back to the egui ones.
+/// Uses the fonts of the system, falling back to the egui ones.
 fn fonts() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
-    let dir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
-    for (file, family) in [("segoeui.ttf", FontFamily::Proportional), ("consola.ttf", FontFamily::Monospace)] {
-        if let Ok(bytes) = std::fs::read(format!(r"{dir}\Fonts\{file}")) {
-            fonts.font_data.insert(file.into(), Arc::new(FontData::from_owned(bytes)));
-            fonts.families.entry(family).or_default().insert(0, file.into());
+    for (file, family) in crate::platform::fonts().iter().zip([FontFamily::Proportional, FontFamily::Monospace]) {
+        if let Ok(bytes) = std::fs::read(file) {
+            let name = file.to_string_lossy().into_owned();
+            fonts.font_data.insert(name.clone(), Arc::new(FontData::from_owned(bytes)));
+            fonts.families.entry(family).or_default().insert(0, name);
         }
     }
     fonts

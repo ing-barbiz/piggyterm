@@ -6,6 +6,7 @@ mod dialogs;
 mod keys;
 mod log;
 mod modbus;
+mod platform;
 mod rtt;
 mod serial;
 mod session;
@@ -14,7 +15,6 @@ mod storage;
 mod tcp;
 mod terminal;
 mod theme;
-mod titlebar;
 mod widgets;
 
 use eframe::egui;
@@ -32,7 +32,7 @@ fn main() -> eframe::Result {
         "piggyterm",
         options,
         Box::new(|cc| {
-            titlebar::darken(cc);
+            platform::darken(cc);
             Ok(Box::new(app::App::from_args(&cc.egui_ctx)))
         }),
     )

@@ -1,0 +1,25 @@
+name: macOS
+
+on:
+  push:
+    branches: [main, macos]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  cargo:
+    strategy:
+      fail-fast: false
+      matrix:
+        command: [test, build --release]
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.command }}
+      - run: cargo ${{ matrix.command }} --locked

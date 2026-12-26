@@ -12,6 +12,7 @@ use alacritty_terminal::vte::ansi::{CursorShape, Processor};
 use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 
 use crate::log::Log;
+use crate::platform::COPY_INTERRUPTS;
 use crate::{keys, theme};
 
 const FONT: FontId = FontId::monospace(14.0);
@@ -251,13 +252,13 @@ impl Terminal {
                 egui::Event::Text(text) => out.extend(text.bytes()),
                 egui::Event::Ime(egui::ImeEvent::Commit(text)) => out.extend(text.bytes()),
                 egui::Event::Paste(text) => out.extend(keys::paste(&text, mode)),
-                // Ctrl+C copies when there is a selection, and interrupts otherwise.
+                // With one shortcut for both, it copies when there is a selection and interrupts otherwise.
                 egui::Event::Copy => {
-                    if !self.copy(ui) {
+                    if !self.copy(ui) && COPY_INTERRUPTS {
                         out.push(0x03);
                     }
                 }
-                egui::Event::Cut => out.push(0x18),
+                egui::Event::Cut if COPY_INTERRUPTS => out.push(0x18),
                 egui::Event::Key { key, pressed: true, modifiers: m, .. } => {
                     let page = self.size.lines as i32;
                     match key {

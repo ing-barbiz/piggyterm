@@ -4,6 +4,7 @@ use eframe::egui::{self, Align, CornerRadius, Frame, Key, Layout, Margin, RichTe
 use serialport::{DataBits, StopBits};
 
 use crate::modbus::{self, ModbusConfig};
+use crate::platform;
 use crate::rtt::{self, Link, ProbeInfo, RttConfig, Search};
 use crate::serial::{self, SerialConfig};
 use crate::session::{SavedSession, SessionConfig};
@@ -228,7 +229,7 @@ pub fn show(ctx: &egui::Context, dialog: &mut Dialog, groups: &[(Id, String)]) -
                     edit.request_focus();
                 }
                 ui.add_space(4.0);
-                ui.checkbox(remember, "Remember in Windows Credential Manager");
+                ui.checkbox(remember, format!("Remember in {}", platform::SECRET_STORE));
                 ("Connect", !text.is_empty())
             }
             Dialog::Trust { host, fingerprint, .. } => {
@@ -394,7 +395,7 @@ fn ssh_fields(ui: &mut egui::Ui, form: &mut SessionForm) {
     };
     match form.ssh.auth {
         Auth::Password => note(ui, "You enter the password when connecting."),
-        Auth::Agent => note(ui, "Uses the keys in the OpenSSH agent or in Pageant."),
+        Auth::Agent => note(ui, platform::AGENT_NOTE),
         Auth::Key => {
             field(ui, "Key file", |ui| {
                 ui.horizontal(|ui| {
@@ -415,7 +416,7 @@ fn ssh_fields(ui: &mut egui::Ui, form: &mut SessionForm) {
 
 fn port_field(ui: &mut egui::Ui, config: &mut SerialConfig, ports: &mut Vec<serial::PortInfo>) {
     field(ui, "Port", |ui| {
-        let opened = text_or_list(ui, &mut config.port, "COM3", "Available ports", |ui, text| {
+        let opened = text_or_list(ui, &mut config.port, platform::SERIAL_PORT_HINT, "Available ports", |ui, text| {
             if ports.is_empty() {
                 ui.label(RichText::new("No ports found").color(theme::MUTED));
             }

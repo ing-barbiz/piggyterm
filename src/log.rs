@@ -5,7 +5,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use alacritty_terminal::vte::{Parser, Perform};
-use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+
+use crate::platform::{LINE_END, local_time as now};
 
 /// Longer lines are split, so that binary data cannot fill the memory.
 const LONGEST_LINE: usize = 64 * 1024;
@@ -38,18 +39,6 @@ fn file_name(name: &str) -> String {
     let name: String = name.chars().map(clean).take(100).collect();
     let name = name.trim().trim_matches('.');
     if name.is_empty() { "session".into() } else { name.into() }
-}
-
-/// Local date and time.
-fn now() -> (String, String) {
-    // SAFETY: plain data that Windows fills.
-    let t = unsafe {
-        let mut time = std::mem::zeroed();
-        GetLocalTime(&mut time);
-        time
-    };
-    let date = format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay);
-    (date, format!("{:02}:{:02}:{:02}.{:03}", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds))
 }
 
 pub struct Log {
@@ -120,7 +109,7 @@ impl Lines {
 
     fn end(&mut self) {
         let (date, time) = self.start.take().unwrap_or_else(now);
-        let line = format!("{date} {time}  {}\r\n", self.text);
+        let line = format!("{date} {time}  {}{LINE_END}", self.text);
         self.text.clear();
         self.returned = false;
         if self.failed {
