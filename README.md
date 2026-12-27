@@ -3,12 +3,12 @@
 
 # piggyterm
 
-A sleek dark terminal for SSH, serial, RTT and Modbus sessions on Windows.
+A sleek dark terminal for SSH, serial, RTT and Modbus sessions on Windows and macOS.
 
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-3DA639?style=flat-square"></a>
   <a href="https://www.rust-lang.org"><img alt="Made with Rust" src="https://img.shields.io/badge/made_with-Rust-CE422B?style=flat-square&logo=rust&logoColor=white"></a>
   <a href="https://github.com/emilk/egui"><img alt="Interface: egui" src="https://img.shields.io/badge/interface-egui-8250DF?style=flat-square"></a>
-  <a href="#build"><img alt="Platform: Windows" src="https://img.shields.io/badge/platform-Windows-0078D4?style=flat-square"></a>
+  <a href="#build"><img alt="Platform: Windows, macOS" src="https://img.shields.io/badge/platform-Windows_%7C_macOS-0078D4?style=flat-square"></a>
   <a href="#collections"><img alt="Sessions: SSH, serial, RTT, Modbus" src="https://img.shields.io/badge/sessions-SSH_%7C_serial_%7C_RTT_%7C_Modbus-0E8A8A?style=flat-square"></a>
 
   <img src="assets/screenshot.png" width="800" alt="piggyterm connected to a target over RTT">
@@ -19,17 +19,24 @@ A sleek dark terminal for SSH, serial, RTT and Modbus sessions on Windows.
 
 ## Download
 
-Get the zip from the [latest release](https://github.com/ing-barbiz/piggyterm/releases/latest), extract it and run `piggyterm.exe`. There is nothing to install. The program is not signed, so Windows may show a warning the first time: choose **More info > Run anyway**.
+Get the zip from the [latest release](https://github.com/ing-barbiz/piggyterm/releases/latest), and extract it. There is nothing to install.
+
+- **Windows** (64-bit): run `piggyterm.exe`. The program is not signed, so Windows may show a warning the first time: choose **More info > Run anyway**.
+- **macOS** (Apple Silicon): move `piggyterm.app` to Applications and open it. macOS refuses it the first time, because it is not signed by a registered developer: go to **System Settings > Privacy & Security** and choose **Open Anyway**. This version is new and has been tried very little.
+
+This page gives the folders and shortcuts of Windows. On macOS, `%APPDATA%\piggyterm` is `~/Library/Application Support/piggyterm`, passwords are kept in the Keychain, and serial ports have names such as `/dev/cu.usbserial-1`.
 
 ## Build
 
-The project builds with the GNU toolchain, which needs no Visual Studio:
+On Windows, the project builds with the GNU toolchain, which needs no Visual Studio:
 
 ```powershell
 rustup toolchain install stable-x86_64-pc-windows-gnu
 rustup override set stable-x86_64-pc-windows-gnu
 cargo run --release
 ```
+
+On macOS, `cargo run --release` is enough, and `sh tools/macos-app.sh` makes the app.
 
 `cargo run -- --demo` opens sample sessions, to work on the interface without a device.
 
@@ -120,7 +127,7 @@ Which collections are on Auto is stored in `%APPDATA%\piggyterm\settings.toml`, 
 
 - **Hosts** from `~/.ssh/config` are listed beside the Host field. Picking one copies its settings into the session. Hosts behind a jump host are not supported.
 - **Passwords and passphrases** are asked when connecting, and never written to the collection files. With "Remember" they go to the Windows Credential Manager, under names that start with `piggyterm:`.
-- **Keys** can be OpenSSH or PuTTY `.ppk` files. The **SSH agent** can be the OpenSSH one or Pageant.
+- **Keys** can be OpenSSH or PuTTY `.ppk` files. The **SSH agent** can be the OpenSSH one or, on Windows, Pageant.
 - **Servers** must be confirmed the first time, unless OpenSSH already knows them. Confirmed ones are in `%APPDATA%\piggyterm\known_hosts`; `~/.ssh` is only read. If the key of a server changes, piggyterm refuses to connect until its old line is removed.
 - When the connection drops, piggyterm tries again after 1 second, then more slowly up to every 30 seconds. It stops when the login is refused or the shell ends.
 
@@ -164,6 +171,8 @@ Logs are in `%APPDATA%\piggyterm\logs\<collection>`, with one file per session a
 | Ctrl+V | Paste |
 | Right click | Copy the selection, or paste |
 | Shift+PageUp / PageDown | Scroll the history |
+
+On macOS, use Cmd+T, Cmd+W, Cmd+C and Cmd+V. Ctrl+C always interrupts.
 
 ## License
 

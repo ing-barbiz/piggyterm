@@ -8,18 +8,37 @@ on:
 permissions:
   contents: read
 
+env:
+  MACOSX_DEPLOYMENT_TARGET: "11.0"
+
 jobs:
-  cargo:
-    strategy:
-      fail-fast: false
-      matrix:
-        command: [test, build --release]
+  test:
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: rustup update stable && rustup default stable
       - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked
+
+  app:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup update stable && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sh tools/macos-app.sh
+      - name: Start the app
+        run: |
+          open target/macos/files/piggyterm.app
+          sleep 10
+          screencapture -x target/macos/screen.png || true
+          pgrep -x piggyterm
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          key: ${{ matrix.command }}
-      - run: cargo ${{ matrix.command }} --locked
+          name: piggyterm-macos
+          path: |
+            target/macos/*.zip
+            target/macos/screen.png

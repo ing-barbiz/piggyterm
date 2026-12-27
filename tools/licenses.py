@@ -1,6 +1,6 @@
-"""Writes the licenses of the libraries inside piggyterm.exe, to ship with it.
+"""Writes the licenses of the libraries inside piggyterm, to ship with it.
 
-Usage: python tools/licenses.py THIRD-PARTY-LICENSES.txt
+Usage: python tools/licenses.py THIRD-PARTY-LICENSES.txt [target]
 """
 
 import json
@@ -11,10 +11,10 @@ from pathlib import Path
 NAMES = ("license", "licence", "copying", "notice", "copyright", "unlicense", "ofl", "ufl")
 
 
-def linked_packages():
+def linked_packages(target):
     """The packages that end up in the executable, without build and test tools."""
     command = ["cargo", "metadata", "--format-version", "1", "--locked"]
-    command += ["--filter-platform", "x86_64-pc-windows-gnu"]
+    command += ["--filter-platform", target]
     data = json.loads(subprocess.run(command, check=True, capture_output=True).stdout)
     nodes = {node["id"]: node for node in data["resolve"]["nodes"]}
     root = data["resolve"]["root"]
@@ -31,16 +31,19 @@ def linked_packages():
     return sorted(packages, key=lambda p: (p["name"], p["version"]))
 
 
-def main(output):
-    packages = linked_packages()
+def main(output, target="x86_64-pc-windows-gnu"):
+    packages = linked_packages(target)
     texts, missing = {}, []
     lines = [
         "piggyterm includes the libraries below. The source code of each one is at the address beside it.",
         "It also includes the Rust standard library (MIT OR Apache-2.0, https://github.com/rust-lang/rust)",
-        "and the mingw-w64 and GCC runtimes (https://www.mingw-w64.org, https://gcc.gnu.org), the latter under",
-        "the GPL with the GCC Runtime Library Exception.",
-        "",
     ]
+    if target.endswith("-gnu"):
+        lines += [
+            "and the mingw-w64 and GCC runtimes (https://www.mingw-w64.org, https://gcc.gnu.org), the latter under",
+            "the GPL with the GCC Runtime Library Exception.",
+        ]
+    lines.append("")
     for package in packages:
         label = f"{package['name']} {package['version']}"
         source = f"https://crates.io/crates/{package['name']}/{package['version']}"
@@ -64,4 +67,4 @@ def main(output):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(*sys.argv[1:])

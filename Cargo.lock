@@ -3101,7 +3101,7 @@ dependencies = [
 
 [[package]]
 name = "piggyterm"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "alacritty_terminal",
  "eframe",
