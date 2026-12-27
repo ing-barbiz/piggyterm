@@ -13,6 +13,14 @@ pub fn quiet(text: &str) -> Button<'_> {
     Button::new(RichText::new(text).color(theme::MUTED)).fill(Color32::TRANSPARENT)
 }
 
+/// A quiet button, pink while what it controls is on.
+pub fn toggle(ui: &mut egui::Ui, on: bool, text: &str) -> egui::Response {
+    let color = if on { theme::PINK } else { theme::MUTED };
+    let response = ui.add(Button::new(RichText::new(text).color(color)).fill(Color32::TRANSPARENT));
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, text));
+    response
+}
+
 pub fn choice<T: Copy + PartialEq>(ui: &mut egui::Ui, id: &str, value: &mut T, options: &[(T, String)]) {
     let selected = options.iter().find(|(v, _)| v == value).map_or("", |(_, name)| name);
     ComboBox::from_id_salt(id).width(ui.available_width()).selected_text(selected).show_ui(ui, |ui| {

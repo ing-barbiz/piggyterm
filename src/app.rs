@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use eframe::egui::gui_zoom::kb_shortcuts as zoom;
 use eframe::egui::{
     self, Align, Button, Color32, CornerRadius, Frame, Key, KeyboardShortcut, Layout, Margin, Modifiers, Panel,
     RichText, Sense, vec2,
@@ -15,11 +16,12 @@ use crate::modbus::{self, ModbusConfig};
 use crate::platform::{self, SHORTCUT, SHORTCUT_NAME};
 use crate::rtt::help;
 use crate::session::{LINE_ENDINGS, LineEnding, SavedSession, SessionConfig};
+use crate::split::Split;
 use crate::ssh::{Local, config_file};
 use crate::storage::{self, Settings};
 use crate::terminal::{HISTORY, Terminal};
-use crate::theme;
-use crate::widgets::{arrow, choice, dot, help_link, logo, primary, quiet, switch};
+use crate::widgets::{arrow, choice, dot, help_link, logo, primary, quiet, switch, toggle};
+use crate::{theme, update};
 
 const NEW_SESSION: KeyboardShortcut = KeyboardShortcut::new(SHORTCUT, Key::T);
 const CLOSE_TAB: KeyboardShortcut = KeyboardShortcut::new(SHORTCUT, Key::W);
@@ -41,6 +43,8 @@ struct Session {
     log: bool,
     /// Whether to show when each line came. Not used by SSH sessions.
     times: bool,
+    /// Whether to show the bytes received instead of the text.
+    hex: bool,
     /// Whether the user has seen the question that stopped the connection.
     asked: bool,
     /// Used by Modbus sessions only.
@@ -107,7 +111,13 @@ pub struct App {
     /// The collections, followed by the drafts.
     groups: Vec<Group>,
     tabs: Vec<Id>,
+    /// The tab that the next session opened with a single click replaces.
+    preview: Option<Id>,
+    /// The session that has the keyboard and the status bar.
     current: Option<Id>,
+    /// When there is one, `current` is one of the two.
+    split: Option<Split>,
+    newer: update::Found,
     next_id: Id,
     dialog: Option<Dialog>,
     notice: Option<String>,
@@ -121,9 +131,12 @@ fn modbus_config(config: &SessionConfig) -> ModbusConfig {
     if let SessionConfig::Modbus(config) = config { config.clone() } else { ModbusConfig::default() }
 }
 
-fn send_field_id() -> egui::Id {
-    egui::Id::unique("send-field")
+fn send_field_id(session: Id) -> egui::Id {
+    egui::Id::unique(("send-field", session))
 }
+
+/// A tab being dragged. Sessions of the sidebar are dragged as their `Id`.
+struct DraggedTab(Id);
 
 /// Starts, moves or stops the log of a session, as needed.
 fn set_log(session: &Session, dir: &std::path::Path, group: &str) {
@@ -151,10 +164,18 @@ const DEMO_BOOT: &str = "*** Booting firmware 1.4.2 ***\n\
 
 /// What the user asked for in the sidebar, applied after drawing it.
 enum Action {
-    Open(Id),
+    /// In a tab that the next one replaces.
+    Peek(Id),
+    /// In a tab that stays.
+    Keep(Id),
+    Beside(Id),
+    Duplicate(Id),
     Edit(Id),
     Delete(Id),
-    Move { session: Id, to: Id },
+    Move {
+        session: Id,
+        to: Id,
+    },
     Collapse(Id),
     SetActive(Id, bool),
     Rename(Id),
@@ -180,14 +201,26 @@ impl App {
         let missing = root.is_none();
         let local = Local::new(root.as_deref().unwrap_or(&std::env::temp_dir()));
         let mut app = Self::new(ctx, root, local);
+        app.look_for_updates();
         if missing {
             app.notice = Some("The folder for the data is not available, so nothing will be saved".into());
         }
         app
     }
 
+    fn look_for_updates(&mut self) {
+        let ctx = self.ctx.clone();
+        self.newer = if self.settings.skip_update_check {
+            update::Found::default()
+        } else {
+            update::check(move || ctx.request_repaint())
+        };
+    }
+
     pub fn new(ctx: &egui::Context, root: Option<PathBuf>, local: Local) -> Self {
         theme::install(ctx);
+        // The same keys change only the text of the terminals.
+        ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let mut app = Self {
             ctx: ctx.clone(),
             logo: logo(ctx),
@@ -198,7 +231,10 @@ impl App {
             settings_writable: true,
             groups: Vec::new(),
             tabs: Vec::new(),
+            preview: None,
             current: None,
+            split: None,
+            newer: update::Found::default(),
             next_id: 0,
             dialog: None,
             notice: None,
@@ -217,6 +253,7 @@ impl App {
                 }
             }
         }
+        app.set_text_size(app.settings.text_size.unwrap_or(theme::TEXT_SIZE));
         let drafts = app.root.as_ref().map(|r| r.join("drafts.toml"));
         app.add_group("Drafts".into(), drafts, true);
         app.sync_from_disk();
@@ -314,7 +351,7 @@ impl App {
                     }
                 });
             }
-            Some("send" | "log" | "modbus" | "find" | "history" | "times") => {
+            Some("send" | "lines" | "log" | "modbus" | "find" | "history" | "times" | "hex" | "split") => {
                 // A target that answers with what it receives.
                 let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
                 let server = listener.local_addr().unwrap().to_string();
@@ -345,6 +382,21 @@ impl App {
                 self.open(plc);
                 if mode != Some("modbus") {
                     self.open(id);
+                }
+                if mode == Some("hex") {
+                    self.session(id).unwrap().hex = true;
+                }
+                if mode == Some("lines") {
+                    self.show_beside(self.groups.iter().flat_map(|g| &g.sessions).next().unwrap().id, false);
+                }
+                if mode == Some("split") {
+                    self.show_beside(plc, true);
+                    let serial = self.groups.iter().flat_map(|g| &g.sessions).find(|s| s.saved.name == "gateway");
+                    let serial = serial.unwrap().id;
+                    self.show_beside(serial, false);
+                    self.peek(self.groups.last().unwrap().sessions[0].id);
+                    self.open(id);
+                    self.newer.set("9.9.9".into()).unwrap();
                 }
                 if mode == Some("history") {
                     let mut terminal = self.session(id).unwrap().terminal.lock().unwrap();
@@ -553,6 +605,7 @@ impl App {
             secret: None,
             log: false,
             times: false,
+            hex: false,
             asked: false,
         }
     }
@@ -652,6 +705,7 @@ impl App {
         for rival in self.rivals(id).iter().map(|s| s.id).collect::<Vec<_>>() {
             self.session(rival).unwrap().connection = None;
         }
+        self.keep(id);
         let ctx = self.ctx.clone();
         if let Some(session) = self.session(id) {
             session.connect(&ctx);
@@ -784,12 +838,70 @@ impl App {
         if !self.tabs.contains(&id) {
             self.tabs.push(id);
         }
+        if let (Some(split), Some(current)) = (&mut self.split, self.current) {
+            if !split.has(id) {
+                split.replace(current, id);
+            }
+        }
         self.current = Some(id);
         self.focus_terminal = true;
         // Questions wait for the session to be in front.
         if let Some(session) = self.session(id) {
             session.asked = false;
         }
+    }
+
+    /// Opens a session in the tab of the last one opened this way, unless that is to be kept.
+    fn peek(&mut self, id: Id) {
+        if !self.tabs.contains(&id) {
+            // What is shown on the other side stays there.
+            let old = self.preview.take().filter(|old| self.split.is_none() || self.current == Some(*old));
+            match old.and_then(|old| self.tabs.iter().position(|t| *t == old)) {
+                Some(place) => {
+                    let old = std::mem::replace(&mut self.tabs[place], id);
+                    if let Some(split) = &mut self.split {
+                        split.replace(old, id);
+                    }
+                }
+                None => self.tabs.push(id),
+            }
+            self.preview = Some(id);
+        }
+        self.open(id);
+    }
+
+    /// The tab stays when another session is opened.
+    fn keep(&mut self, id: Id) {
+        self.preview = self.preview.filter(|p| *p != id);
+    }
+
+    /// Shows a session on one side, and what was in front on the other.
+    fn show_beside(&mut self, id: Id, on_right: bool) {
+        let ratio = self.split.map_or(0.5, |s| s.ratio);
+        let other = match self.split {
+            // Dropped where it already is, or in place of the other one.
+            Some(split) if split.has(id) => split.other(id),
+            Some(split) => {
+                if on_right {
+                    split.left
+                } else {
+                    split.right
+                }
+            }
+            None => {
+                let current = self.current.filter(|c| *c != id);
+                let Some(other) = current.or(self.tabs.iter().rev().copied().find(|t| *t != id)) else {
+                    self.open(id);
+                    return self.keep(id);
+                };
+                other
+            }
+        };
+        let (left, right) = if on_right { (other, id) } else { (id, other) };
+        self.split = Some(Split { left, right, ratio });
+        self.open(id);
+        self.keep(id);
+        self.keep(other);
     }
 
     /// Closes a tab. Sessions of an active collection stay connected in the background.
@@ -811,6 +923,17 @@ impl App {
     }
 
     fn fix_current(&mut self) {
+        self.preview = self.preview.filter(|p| self.tabs.contains(p));
+        if let Some(split) = self.split {
+            let open = |id: &Id| self.tabs.contains(id);
+            if !(open(&split.left) && open(&split.right)) {
+                self.split = None;
+                if !self.current.is_some_and(|c| open(&c)) {
+                    self.current = [split.left, split.right].into_iter().find(open);
+                    self.focus_terminal = true;
+                }
+            }
+        }
         if !self.current.is_some_and(|c| self.tabs.contains(&c)) {
             self.current = self.tabs.last().copied();
             self.focus_terminal = true;
@@ -842,15 +965,36 @@ impl App {
         if pressed(FIND) || (!remote && pressed(FIND_SHORT)) {
             self.find();
         }
+        let size = self.settings.text_size.unwrap_or(theme::TEXT_SIZE);
+        if pressed(zoom::ZOOM_IN) || pressed(zoom::ZOOM_IN_SECONDARY) {
+            self.set_text_size(size + 1.0);
+        }
+        if pressed(zoom::ZOOM_OUT) {
+            self.set_text_size(size - 1.0);
+        }
+        if pressed(zoom::ZOOM_RESET) {
+            self.set_text_size(theme::TEXT_SIZE);
+        }
         if pressed(NEXT_TAB) && !self.tabs.is_empty() {
             let i = self.tabs.iter().position(|t| Some(*t) == self.current).unwrap_or(0);
             self.open(self.tabs[(i + 1) % self.tabs.len()]);
         }
     }
 
+    fn set_text_size(&mut self, size: f32) {
+        let size = size.clamp(8.0, 32.0);
+        theme::set_text_size(&self.ctx, size);
+        let changed = Some(size).filter(|s| *s != theme::TEXT_SIZE);
+        if changed != self.settings.text_size {
+            self.settings.text_size = changed;
+            self.save_settings();
+        }
+    }
+
     /// Opens the search in the terminal, which for Modbus is the traffic.
     fn find(&mut self) {
         let Some(session) = self.current.and_then(|id| self.session(id)) else { return };
+        session.hex = false;
         session.terminal.lock().unwrap().search.open();
         session.modbus.open_traffic();
         self.focus_terminal = false;
@@ -858,7 +1002,21 @@ impl App {
 
     fn apply(&mut self, action: Action) {
         match action {
-            Action::Open(id) => self.open(id),
+            Action::Peek(id) => self.peek(id),
+            Action::Keep(id) => {
+                self.open(id);
+                self.keep(id);
+            }
+            Action::Beside(id) => self.show_beside(id, true),
+            Action::Duplicate(id) => {
+                let Some(group) = self.group_of(id).map(|g| g.id) else { return };
+                let mut saved = self.session(id).unwrap().saved.clone();
+                saved.name.push_str(" copy");
+                self.new_session_form(group);
+                if let Some(Dialog::Session(form)) = &mut self.dialog {
+                    form.fill(saved);
+                }
+            }
             Action::Edit(id) => {
                 let Some(group) = self.group_of(id).map(|g| g.id) else {
                     return;
@@ -919,8 +1077,13 @@ impl App {
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
         let mut action = None;
+        let mut look = !self.settings.skip_update_check;
         ui.horizontal(|ui| {
-            ui.add(egui::Image::new(&self.logo).fit_to_exact_size(vec2(28.0, 28.0)));
+            let logo = egui::Image::new(&self.logo).fit_to_exact_size(vec2(28.0, 28.0));
+            ui.add(logo.sense(Sense::click())).on_hover_text("Right click for the version").context_menu(|ui| {
+                ui.label(RichText::new(concat!("piggyterm ", env!("CARGO_PKG_VERSION"))).color(theme::MUTED));
+                ui.checkbox(&mut look, "Look for new versions").on_hover_text("On GitHub, when piggyterm starts");
+            });
             ui.label(RichText::new("piggyterm").size(16.0).strong());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let add = Button::new(RichText::new("+").size(18.0).color(theme::PINK));
@@ -930,8 +1093,19 @@ impl App {
             });
         });
         ui.add_space(8.0);
+        if look == self.settings.skip_update_check {
+            self.settings.skip_update_check = !look;
+            self.save_settings();
+            self.look_for_updates();
+        }
 
         Panel::bottom("sidebar-footer").show_separator_line(false).frame(Frame::new()).show(ui, |ui| {
+            if let Some(version) = self.newer.get() {
+                let text = RichText::new(format!("Version {version} is available")).color(theme::PINK);
+                if ui.add(Button::new(text).fill(Color32::TRANSPARENT)).on_hover_text(update::PAGE).clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(update::PAGE));
+                }
+            }
             ui.horizontal(|ui| {
                 if ui.add(quiet("+ New collection")).clicked() {
                     action = Some(Action::NewCollection);
@@ -1074,10 +1248,18 @@ impl App {
                 painter.galley(min + vec2(10.0, 6.0), galley, theme::TEXT);
             }
         }
-        if response.clicked() {
-            *action = Some(Action::Open(session.id));
+        if response.double_clicked() {
+            *action = Some(Action::Keep(session.id));
+        } else if response.clicked() {
+            *action = Some(Action::Peek(session.id));
         }
         response.context_menu(|ui| {
+            if !self.tabs.is_empty() && !selected && ui.button("Show beside").clicked() {
+                *action = Some(Action::Beside(session.id));
+            }
+            if ui.button("Duplicate").clicked() {
+                *action = Some(Action::Duplicate(session.id));
+            }
             if ui.button("Edit").clicked() {
                 *action = Some(Action::Edit(session.id));
             }
@@ -1096,6 +1278,8 @@ impl App {
 
     fn tab_bar(&mut self, ui: &mut egui::Ui) {
         let mut open = None;
+        let mut keep = None;
+        let mut beside = None;
         let mut close = None;
         let sessions = || self.groups.iter().flat_map(|g| g.sessions.iter().map(move |s| (g, s)));
         ui.horizontal_wrapped(|ui| {
@@ -1106,15 +1290,35 @@ impl App {
                 };
                 let selected = self.current == Some(*id);
                 let fill = if selected { theme::SELECTED } else { theme::PANEL };
+                // A tab does not know that it needs another row, and would be squeezed at the end of this one.
+                let font = egui::TextStyle::Button.resolve(ui.style());
+                let name = ui.painter().layout_no_wrap(session.saved.name.clone(), font, theme::TEXT);
+                if ui.available_size_before_wrap().x < name.size().x + 80.0 {
+                    ui.end_row();
+                }
                 Frame::new().fill(fill).corner_radius(CornerRadius::same(8)).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     let (rect, _) = ui.allocate_exact_size(vec2(18.0, 34.0), Sense::hover());
                     dot(ui.painter(), rect.center() + vec2(3.0, 0.0), &session.status());
                     let color = if selected { theme::TEXT } else { theme::MUTED };
-                    let title = RichText::new(&session.saved.name).color(color);
-                    let tab = ui.add(Button::new(title).fill(Color32::TRANSPARENT));
-                    if tab.clicked() {
+                    let mut title = RichText::new(&session.saved.name).color(color);
+                    if self.preview == Some(*id) {
+                        title = title.italics();
+                    }
+                    let tab = Button::new(title).fill(Color32::TRANSPARENT).sense(Sense::click_and_drag());
+                    let tab = ui.add(tab);
+                    tab.dnd_set_drag_payload(DraggedTab(*id));
+                    if tab.double_clicked() {
+                        keep = Some(*id);
+                    } else if tab.clicked() {
                         open = Some(*id);
+                    }
+                    if self.tabs.len() > 1 {
+                        tab.context_menu(|ui| {
+                            if ui.button("Show beside").clicked() {
+                                beside = Some(*id);
+                            }
+                        });
                     }
                     let hint = if group.active {
                         format!("Close, and stay connected ({SHORTCUT_NAME}W)")
@@ -1131,6 +1335,12 @@ impl App {
         if let Some(id) = open {
             self.open(id);
         }
+        if let Some(id) = keep {
+            self.keep(id);
+        }
+        if let Some(id) = beside {
+            self.show_beside(id, true);
+        }
         if let Some(id) = close {
             self.close(id);
         }
@@ -1145,6 +1355,8 @@ impl App {
         let mut connect = false;
         let mut show_log = None;
         let mut find = false;
+        // The history gives way to the state of the session.
+        let roomy = ui.available_width() > 600.0;
         ui.horizontal(|ui| {
             let (label, color) = match &status {
                 Status::Connected => ("Connected".to_owned(), theme::TEXT),
@@ -1179,18 +1391,34 @@ impl App {
                         }
                     });
                 });
-                if !matches!(session.saved.config, SessionConfig::Ssh(_)) {
-                    let color = if session.times { theme::PINK } else { theme::MUTED };
-                    let button = Button::new(RichText::new("Time").color(color)).fill(Color32::TRANSPARENT);
-                    if ui.add(button).on_hover_text("Show when each line came, on the clock of this PC").clicked() {
+                if session.saved.config.line_ending().is_some() {
+                    let hint = "Show the bytes received, as hexadecimal numbers";
+                    if toggle(ui, session.hex, "Hex").on_hover_text(hint).clicked() {
+                        session.hex = !session.hex;
+                        toggled = true;
+                    }
+                }
+                if !matches!(session.saved.config, SessionConfig::Ssh(_)) && !session.hex {
+                    let hint = "Show when each line came, on the clock of this PC";
+                    if toggle(ui, session.times, "Time").on_hover_text(hint).clicked() {
                         session.times = !session.times;
                         toggled = true;
                     }
                 }
+                if ui.add(quiet("Clear")).on_hover_text("Forget the output. Saved logs stay").clicked() {
+                    session.terminal.lock().unwrap().clear();
+                    toggled = true;
+                }
                 find = ui.add(quiet("Find")).on_hover_text(format!("Search the output ({SHORTCUT_NAME}F)")).clicked();
-                history_bar(ui, session.terminal.lock().unwrap().held());
+                if roomy {
+                    history_bar(ui, session.terminal.lock().unwrap().held());
+                }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.label(RichText::new(session.saved.config.summary()).color(theme::MUTED));
+                    if roomy {
+                        ui.label(RichText::new(session.saved.config.summary()).color(theme::MUTED));
+                    } else if ui.available_width() < 40.0 {
+                        return;
+                    }
                     if help::link(&label).is_some() {
                         ui.label(RichText::new(&label).color(color));
                         help_link(ui, &label, false);
@@ -1214,18 +1442,16 @@ impl App {
     }
 
     /// A line to send to the device.
-    fn send_bar(&mut self, ui: &mut egui::Ui) {
+    fn send_bar(&mut self, ui: &mut egui::Ui, id: Id) {
         let blocked = self.dialog.is_some();
-        let Some(session) = self.current.and_then(|id| self.session(id)) else {
-            return;
-        };
+        let Some(session) = self.session(id) else { return };
         let Some(mut ending) = session.saved.config.line_ending() else {
             return;
         };
         let connection = session.connection.as_ref().filter(|c| c.status() == Status::Connected);
         let readable = connection.is_none_or(Connection::accepts_input);
         let input = &mut session.input;
-        let field = send_field_id();
+        let field = send_field_id(id);
         if ui.memory(|m| m.has_focus(field)) && !blocked {
             let pressed = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
             let (up, down) = (pressed(Key::ArrowUp), pressed(Key::ArrowDown));
@@ -1244,9 +1470,19 @@ impl App {
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let clicked = ui.add_enabled(connection.is_some() && readable, Button::new("Send")).clicked();
-            ui.allocate_ui(vec2(104.0, 34.0), |ui| {
-                choice(ui, "line-ending", &mut ending, &LINE_ENDINGS.map(|(v, n)| (v, n.into())));
-            });
+            // On a narrow side, the line to write comes first.
+            let roomy = ui.available_width() > 320.0;
+            if roomy {
+                ui.allocate_ui(vec2(104.0, 34.0), |ui| {
+                    choice(ui, "line-ending", &mut ending, &LINE_ENDINGS.map(|(v, n)| (v, n.into())));
+                });
+            }
+            if let SessionConfig::Serial(config) = &session.saved.config
+                && roomy
+            {
+                let by_hand = config.flow_control != serialport::FlowControl::Hardware;
+                line_buttons(ui, connection, by_hand);
+            }
             let hint = if readable { "Write a line to send" } else { "The firmware reads no input on this channel" };
             let edit = egui::TextEdit::singleline(&mut input.text)
                 .id(field)
@@ -1267,7 +1503,6 @@ impl App {
                 }
             }
         });
-        let id = session.id;
         self.set_line_ending(id, ending);
     }
 
@@ -1294,29 +1529,142 @@ impl App {
         true
     }
 
-    fn content(&mut self, ui: &mut egui::Ui) {
+    /// The session in front, or two of them side by side.
+    fn panes(&mut self, ui: &mut egui::Ui) {
+        let area = ui.max_rect();
+        let Some(split) = self.split else {
+            match self.current {
+                Some(id) => self.pane(ui, id, area),
+                None => {
+                    let frame = Frame::new().inner_margin(Margin::symmetric(16, 12));
+                    frame.show(ui, |ui| self.nothing_open(ui));
+                }
+            }
+            return self.drop_beside(ui, area);
+        };
+        const HANDLE: f32 = 6.0;
+        let middle = area.left() + (area.width() * split.ratio).round();
+        let handle = egui::Rect::from_x_y_ranges(middle - HANDLE / 2.0..=middle + HANDLE / 2.0, area.y_range());
+        self.pane(ui, split.left, area.with_max_x(handle.left()));
+        self.pane(ui, split.right, area.with_min_x(handle.right()));
+        let drag = ui.interact(handle, ui.scope_id().with("split"), Sense::drag());
+        let drag = drag.on_hover_and_drag_cursor(egui::CursorIcon::ResizeHorizontal);
+        let color = if drag.hovered() || drag.dragged() { theme::BORDER } else { theme::PANEL };
+        ui.painter().rect_filled(handle, 0.0, color);
+        if let (Some(pointer), Some(split)) = (drag.interact_pointer_pos().filter(|_| drag.dragged()), &mut self.split)
+        {
+            split.ratio = ((pointer.x - area.left()) / area.width()).clamp(0.25, 0.75);
+        }
+        self.drop_beside(ui, area);
+    }
+
+    /// Shows a dragged session on the side where it is dropped.
+    fn drop_beside(&mut self, ui: &mut egui::Ui, area: egui::Rect) {
+        let ctx = ui.ctx().clone();
+        let tab = egui::DragAndDrop::payload::<DraggedTab>(&ctx).map(|tab| tab.0);
+        let Some(id) = tab.or(egui::DragAndDrop::payload::<Id>(&ctx).map(|id| *id)) else { return };
+        let Some(pointer) = ctx.pointer_interact_pos().filter(|p| area.contains(*p)) else { return };
+        // Without another session there is nothing to be beside.
+        if self.tabs.iter().all(|t| *t == id) {
+            return;
+        }
+        let on_right = pointer.x > area.center().x;
+        let half = if on_right { area.with_min_x(area.center().x) } else { area.with_max_x(area.center().x) };
+        let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop-beside"));
+        ctx.layer_painter(layer).rect_filled(half, 0.0, theme::PINK.gamma_multiply(0.15));
+        if ctx.input(|i| i.pointer.any_released()) {
+            egui::DragAndDrop::clear_payload(&ctx);
+            self.show_beside(id, on_right);
+        }
+    }
+
+    fn pane(&mut self, ui: &mut egui::Ui, id: Id, area: egui::Rect) {
+        const TITLE: f32 = 28.0;
+        let split = self.split.is_some();
+        if split && self.current != Some(id) && self.dialog.is_none() {
+            let pressed = ui.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()).flatten());
+            let pressed = pressed.filter(|p| area.contains(*p) && ui.ctx().layer_id_at(*p) == Some(ui.layer_id()));
+            if let Some(pointer) = pressed {
+                self.current = Some(id);
+                // Elsewhere, what is under the pointer takes the keyboard.
+                self.focus_terminal = pointer.y < area.top() + TITLE;
+            }
+        }
+        let builder = egui::UiBuilder::new().id_salt(("pane", id)).max_rect(area);
+        ui.scope_builder(builder, |ui| {
+            ui.set_clip_rect(area.intersect(ui.clip_rect()));
+            let panel = Frame::new().fill(theme::PANEL);
+            if split {
+                let frame = panel.inner_margin(Margin::symmetric(12, 0));
+                let title = Panel::top("title").exact_size(TITLE).show_separator_line(false).frame(frame);
+                title.show(ui, |ui| self.pane_title(ui, id));
+            }
+            if self.session(id).is_some_and(|s| s.saved.config.line_ending().is_some()) {
+                Panel::bottom("send")
+                    .show_separator_line(false)
+                    .frame(panel.inner_margin(Margin { left: 12, right: 12, top: 8, bottom: 2 }))
+                    .show(ui, |ui| self.send_bar(ui, id));
+            }
+            egui::CentralPanel::default()
+                .frame(Frame::new().fill(theme::BG).inner_margin(Margin::symmetric(16, 12)))
+                .show(ui, |ui| self.content(ui, id));
+        });
+    }
+
+    /// Tells the two sides apart.
+    fn pane_title(&mut self, ui: &mut egui::Ui, id: Id) {
+        let front = self.current == Some(id);
+        let Some(session) = self.session(id) else { return };
+        let (name, status) = (session.saved.name.clone(), session.status());
+        ui.horizontal_centered(|ui| {
+            let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+            dot(ui.painter(), rect.center(), &status);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().interact_size.y = 24.0;
+                ui.spacing_mut().button_padding.y = 2.0;
+                if ui.add(quiet("×")).on_hover_text("Hide this side. Its tab stays").clicked() {
+                    if let Some(split) = self.split.take() {
+                        self.open(split.other(id));
+                    }
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let color = if front { theme::PINK } else { theme::MUTED };
+                    ui.add(egui::Label::new(RichText::new(name).color(color)).truncate().selectable(false));
+                });
+            });
+        });
+    }
+
+    fn nothing_open(&mut self, ui: &mut egui::Ui) {
+        ui.vertical_centered(|ui| {
+            ui.add_space(ui.available_height() * 0.38);
+            ui.label(RichText::new("No open sessions").size(18.0));
+            ui.add_space(8.0);
+            if ui.add(primary("New session")).clicked() {
+                self.new_session_form(self.drafts());
+            }
+        });
+    }
+
+    fn content(&mut self, ui: &mut egui::Ui, id: Id) {
         // While a dialog is open the keyboard belongs to it.
         let blocked = self.dialog.is_some();
-        let mut focus = self.focus_terminal && !blocked;
-        let Some(session) = self.current.and_then(|id| self.session(id)) else {
-            ui.vertical_centered(|ui| {
-                ui.add_space(ui.available_height() * 0.38);
-                ui.label(RichText::new("No open sessions").size(18.0));
-                ui.add_space(8.0);
-                if ui.add(primary("New session")).clicked() {
-                    self.new_session_form(self.drafts());
-                }
-            });
-            return;
-        };
+        let front = self.current == Some(id);
+        let mut focus = self.focus_terminal && front && !blocked;
+        let Some(session) = self.session(id) else { return };
         if let SessionConfig::Modbus(config) = &session.saved.config {
             let (id, connected) = (session.id, session.status() == Status::Connected);
             let show = |ui: &mut egui::Ui| session.modbus.show(ui, config, connected, &session.terminal);
             let config = ui.push_id(id, show).inner;
-            self.focus_terminal &= blocked;
+            self.focus_terminal &= blocked || !front;
             if self.set_config(id, SessionConfig::Modbus(config.clone())) {
                 self.session(id).unwrap().modbus.apply(&config);
             }
+            return;
+        }
+        if session.hex {
+            ui.push_id((id, "hex"), |ui| session.terminal.lock().unwrap().bytes.show(ui));
+            self.focus_terminal &= blocked || !front;
             return;
         }
         let typed = ui.push_id(session.id, |ui| session.terminal.lock().unwrap().show(ui, &mut focus)).inner;
@@ -1325,7 +1673,7 @@ impl App {
                 connection.send(typed);
             }
         }
-        if !blocked {
+        if front && !blocked {
             self.focus_terminal = focus;
         }
     }
@@ -1419,13 +1767,6 @@ impl App {
                 .frame(panel.inner_margin(Margin::symmetric(16, 3)))
                 .show(ui, |ui| self.status_bar(ui));
         }
-        let current = self.current.and_then(|id| self.session(id));
-        if current.is_some_and(|s| s.saved.config.line_ending().is_some()) {
-            Panel::bottom("send")
-                .show_separator_line(false)
-                .frame(panel.inner_margin(Margin { left: 12, right: 12, top: 8, bottom: 2 }))
-                .show(ui, |ui| self.send_bar(ui));
-        }
         if let Some(notice) = self.notice.clone() {
             Panel::bottom("notice")
                 .show_separator_line(false)
@@ -1437,9 +1778,7 @@ impl App {
                     ui.label(RichText::new(notice).color(theme::YELLOW));
                 });
         }
-        egui::CentralPanel::default()
-            .frame(Frame::new().fill(theme::BG).inner_margin(Margin::symmetric(16, 12)))
-            .show(ui, |ui| self.content(ui));
+        egui::CentralPanel::default().frame(Frame::new().fill(theme::BG)).show(ui, |ui| self.panes(ui));
         self.show_dialog();
     }
 }
@@ -1447,6 +1786,27 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         self.draw(ui);
+    }
+}
+
+/// Buttons for the control lines of a serial port, which reset many boards.
+fn line_buttons(ui: &mut egui::Ui, connection: Option<&Connection>, rts_by_hand: bool) {
+    let mut lines = connection.map(Connection::lines).unwrap_or_default();
+    let before = lines;
+    // What a system does with the lines when it opens a port.
+    let on_by_default = cfg!(unix);
+    for (name, line, enabled) in [("RTS", &mut lines.rts, rts_by_hand), ("DTR", &mut lines.dtr, true)] {
+        let on = connection.is_some() && line.unwrap_or(on_by_default);
+        ui.add_enabled_ui(enabled && connection.is_some(), |ui| {
+            let button = toggle(ui, on, name);
+            let button = button.on_hover_text(format!("{name} is {}", if on { "on" } else { "off" }));
+            if button.on_disabled_hover_text("Needs a connection, and RTS no RTS/CTS flow control").clicked() {
+                *line = Some(!on);
+            }
+        });
+    }
+    if let Some(connection) = connection.filter(|_| lines != before) {
+        connection.set_lines(lines);
     }
 }
 
@@ -2062,11 +2422,11 @@ mod tests {
     #[test]
     fn lines_can_be_sent_over_serial() {
         let mut h = Harness::new();
-        h.app.ctx.memory_mut(|m| m.request_focus(send_field_id()));
+        let id = h.id;
+        h.app.ctx.memory_mut(|m| m.request_focus(send_field_id(id)));
         h.frame(vec![]);
         h.text("one");
         h.key(Key::Enter, Modifiers::NONE);
-        let id = h.id;
         h.app.set_line_ending(id, LineEnding::CrLf);
         h.text("two");
         h.key(Key::Enter, Modifiers::NONE);
@@ -2091,7 +2451,7 @@ mod tests {
         wait("connect", || h.app.session(id).unwrap().status() == Status::Connected);
         h.frame(vec![]);
         h.frame(vec![]);
-        ctx.memory_mut(|m| m.request_focus(send_field_id()));
+        ctx.memory_mut(|m| m.request_focus(send_field_id(id)));
         h.frame(vec![]);
 
         h.text("help è");
@@ -2336,5 +2696,121 @@ mod tests {
         h.drag(row.expect("the session row can be clicked"), LAB);
         assert_eq!(h.app.groups[0].sessions.len(), 1);
         assert_eq!(h.app.session(h.id).unwrap().status(), Status::Connected);
+    }
+
+    #[test]
+    fn a_single_click_reuses_the_tab_until_it_is_kept() {
+        let dir = TempDir::new();
+        let mut app = app(&dir.0);
+        let lab = collection(&mut app, "Lab");
+        let [a, b, c, d] = ["a", "b", "c", "d"].map(|name| app.add_session(lab, saved(name)));
+        app.apply(Action::Peek(a));
+        app.apply(Action::Peek(b));
+        assert_eq!((app.tabs.clone(), app.current), (vec![b], Some(b)));
+        app.apply(Action::Keep(b));
+        app.apply(Action::Peek(c));
+        app.apply(Action::Peek(d));
+        assert_eq!((app.tabs.clone(), app.preview), (vec![b, d], Some(d)));
+        // Going back to a tab does not change it.
+        app.apply(Action::Peek(b));
+        assert_eq!((app.tabs.clone(), app.preview), (vec![b, d], Some(d)));
+        // A connected session is never replaced.
+        app.connect(d);
+        app.apply(Action::Peek(a));
+        assert_eq!(app.tabs, [b, d, a]);
+        app.close(a);
+        assert_eq!((app.preview, app.current), (None, Some(d)));
+    }
+
+    #[test]
+    fn two_sessions_can_be_side_by_side() {
+        let dir = TempDir::new();
+        let mut app = app(&dir.0);
+        let lab = collection(&mut app, "Lab");
+        let [a, b, c] = ["a", "b", "c"].map(|name| app.add_session(lab, saved(name)));
+        let sides = |app: &App| app.split.map(|s| (s.left, s.right));
+        app.show_beside(a, true);
+        assert_eq!((sides(&app), app.tabs.clone()), (None, vec![a]));
+        app.show_beside(b, true);
+        assert_eq!((sides(&app), app.current), (Some((a, b)), Some(b)));
+        // Another session takes the side in front, and one that is shown only gets in front.
+        app.peek(c);
+        assert_eq!((sides(&app), app.current), (Some((a, c)), Some(c)));
+        app.open(a);
+        assert_eq!((sides(&app), app.current), (Some((a, c)), Some(a)));
+        // What the other side shows is not replaced by a single click.
+        app.peek(b);
+        assert_eq!(sides(&app), Some((b, c)));
+        app.show_beside(c, false);
+        assert_eq!(sides(&app), Some((c, b)));
+        app.close(c);
+        assert_eq!((sides(&app), app.current), (None, Some(b)));
+        assert!(!app.tabs.contains(&c));
+    }
+
+    #[test]
+    fn a_session_dropped_on_a_side_is_shown_there() {
+        let mut h = Harness::new();
+        let drafts = h.app.drafts();
+        let first = h.id;
+        let second = h.app.add_session(drafts, saved("other"));
+        h.frame(vec![]);
+        // The new one is the last row of the sidebar.
+        let row = (100..400).rev().step_by(4).map(|y| egui::pos2(100.0, y as f32)).find(|pos| {
+            h.click(*pos);
+            h.app.current == Some(second)
+        });
+        h.app.open(first);
+        h.drag(row.unwrap(), egui::pos2(900.0, 300.0));
+        let split = h.app.split.unwrap();
+        assert_eq!((split.left, split.right, h.app.current), (first, second, Some(second)));
+        h.frame(vec![]);
+        // The side that is clicked gets the keyboard.
+        h.click(egui::pos2(400.0, 300.0));
+        assert_eq!(h.app.current, Some(first));
+        h.text("typed");
+        h.wait_screen("echo", |s| s.contains("typed"));
+        // The bar between the two moves.
+        h.drag(egui::pos2(635.0, 300.0), egui::pos2(700.0, 300.0));
+        assert!((h.app.split.unwrap().ratio - 0.59).abs() < 0.01, "{:?}", h.app.split);
+        // Bytes take the place of the text on one side only.
+        h.app.session(first).unwrap().hex = true;
+        h.frame(vec![]);
+        h.frame(vec![]);
+    }
+
+    #[test]
+    fn the_text_size_follows_the_keys_and_survives_a_restart() {
+        let dir = TempDir::new();
+        let mut h = Harness::new();
+        h.app.root = Some(dir.0.clone());
+        let columns = |h: &mut Harness| h.app.session(h.id).unwrap().terminal.lock().unwrap().size().0;
+        h.frame(vec![]);
+        let before = columns(&mut h);
+        for _ in 0..4 {
+            h.key(Key::Plus, Modifiers::COMMAND);
+        }
+        h.frame(vec![]);
+        assert!(columns(&mut h) < before);
+        assert_eq!(app(&dir.0).settings.text_size, Some(18.0));
+        h.key(Key::Num0, Modifiers::COMMAND);
+        h.frame(vec![]);
+        h.frame(vec![]);
+        assert_eq!(columns(&mut h), before);
+        assert_eq!(app(&dir.0).settings.text_size, None);
+    }
+
+    #[test]
+    fn a_duplicate_is_a_new_session_to_change() {
+        let dir = TempDir::new();
+        let mut app = app(&dir.0);
+        let lab = collection(&mut app, "Lab");
+        let id = create(&mut app, lab, "uart");
+        app.apply(Action::Duplicate(id));
+        let Some(Dialog::Session(form)) = &app.dialog else { panic!() };
+        assert_eq!((form.edit, form.group), (None, lab));
+        let copy = form.session();
+        assert_eq!(copy.name, "uart copy");
+        assert_eq!(copy.config, app.session(id).unwrap().saved.config);
     }
 }

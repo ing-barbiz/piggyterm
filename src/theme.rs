@@ -75,6 +75,23 @@ fn indexed_color(i: u8) -> Color32 {
     }
 }
 
+/// The size of the text in terminals, which the user can change.
+pub const TEXT_SIZE: f32 = 14.0;
+
+fn terminal_style() -> TextStyle {
+    TextStyle::Name("terminal".into())
+}
+
+pub fn terminal_font(ui: &egui::Ui) -> FontId {
+    terminal_style().resolve(ui.style())
+}
+
+pub fn set_text_size(ctx: &egui::Context, size: f32) {
+    ctx.all_styles_mut(|style| {
+        style.text_styles.insert(terminal_style(), FontId::monospace(size));
+    });
+}
+
 pub fn install(ctx: &egui::Context) {
     ctx.set_fonts(fonts());
     ctx.set_theme(egui::Theme::Dark);
@@ -85,6 +102,7 @@ pub fn install(ctx: &egui::Context) {
             (TextStyle::Button, FontId::proportional(14.0)),
             (TextStyle::Heading, FontId::proportional(20.0)),
             (TextStyle::Monospace, FontId::monospace(14.0)),
+            (terminal_style(), FontId::monospace(TEXT_SIZE)),
         ]
         .into();
         style.spacing.item_spacing = egui::vec2(8.0, 6.0);

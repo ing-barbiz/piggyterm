@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use serialport::{DataBits, FlowControl, Parity, StopBits};
 
-use crate::connection::Port;
+use crate::connection::{Lines, Port};
 use crate::session::LineEnding;
 use crate::usb::{FindBy, UsbId};
 
@@ -141,7 +141,17 @@ fn short_name(port: &str) -> &str {
     ["/dev/cu.", "/dev/tty."].iter().find_map(|prefix| port.strip_prefix(prefix)).unwrap_or(port)
 }
 
-impl Port for Box<dyn serialport::SerialPort> {}
+impl Port for Box<dyn serialport::SerialPort> {
+    fn set_lines(&mut self, lines: Lines) -> io::Result<()> {
+        if let Some(on) = lines.dtr {
+            self.write_data_terminal_ready(on)?;
+        }
+        if let Some(on) = lines.rts {
+            self.write_request_to_send(on)?;
+        }
+        Ok(())
+    }
+}
 
 #[derive(Clone)]
 pub struct PortInfo {

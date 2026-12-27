@@ -25,8 +25,20 @@ pub trait Port: Read + Write {
         true
     }
 
+    /// Sets the control lines of a serial port. Others have none.
+    fn set_lines(&mut self, _lines: Lines) -> io::Result<()> {
+        Ok(())
+    }
+
     /// The terminal has a new size.
     fn resize(&mut self, _columns: usize, _lines: usize) {}
+}
+
+/// The control lines of a serial port. `None` leaves one as the system sets it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Lines {
+    pub dtr: Option<bool>,
+    pub rts: Option<bool>,
 }
 
 /// What the user has to answer before connecting.
@@ -81,6 +93,7 @@ pub struct Connection {
     stop: Arc<AtomicBool>,
     status: Arc<Mutex<Status>>,
     accepts_input: Arc<AtomicBool>,
+    lines: Arc<Mutex<Lines>>,
 }
 
 impl Connection {
@@ -96,10 +109,17 @@ impl Connection {
         let status = Arc::new(Mutex::new(Status::Waiting("Connecting".into())));
         terminal.lock().unwrap().set_reply_channel(tx.clone());
         let accepts_input = Arc::new(AtomicBool::new(true));
-        let worker =
-            Worker { terminal, rx, stop: stop.clone(), status: status.clone(), accepts_input: accepts_input.clone() };
+        let lines = Arc::new(Mutex::new(Lines::default()));
+        let worker = Worker {
+            terminal,
+            rx,
+            stop: stop.clone(),
+            status: status.clone(),
+            accepts_input: accepts_input.clone(),
+            lines: lines.clone(),
+        };
         std::thread::spawn(move || worker.run(open, retry, repaint));
-        Self { tx, stop, status, accepts_input }
+        Self { tx, stop, status, accepts_input, lines }
     }
 
     pub fn status(&self) -> Status {
@@ -109,6 +129,15 @@ impl Connection {
     /// Whether the other side reads input. True until connected.
     pub fn accepts_input(&self) -> bool {
         self.accepts_input.load(Ordering::Relaxed)
+    }
+
+    pub fn lines(&self) -> Lines {
+        *self.lines.lock().unwrap()
+    }
+
+    /// Applied now, and again whenever the port comes back.
+    pub fn set_lines(&self, lines: Lines) {
+        *self.lines.lock().unwrap() = lines;
     }
 
     pub fn send(&self, bytes: Vec<u8>) {
@@ -131,6 +160,7 @@ struct Worker {
     stop: Arc<AtomicBool>,
     status: Arc<Mutex<Status>>,
     accepts_input: Arc<AtomicBool>,
+    lines: Arc<Mutex<Lines>>,
 }
 
 impl Worker {
@@ -190,11 +220,17 @@ impl Worker {
         let mut pending: VecDeque<u8> = VecDeque::new();
         let mut buffer = [0; 4096];
         let mut size = None;
+        let mut lines = Lines::default();
         while !self.stopped() {
             let now = self.terminal.lock().unwrap().size();
             if size != Some(now) {
                 size = Some(now);
                 port.resize(now.0, now.1);
+            }
+            let wanted = *self.lines.lock().unwrap();
+            if lines != wanted {
+                port.set_lines(wanted)?;
+                lines = wanted;
             }
             pending.extend(self.rx.try_iter().flatten());
             if !pending.is_empty() {
@@ -236,11 +272,17 @@ mod tests {
         output: VecDeque<u8>,
         received: Vec<u8>,
         unplugged: bool,
+        lines: Vec<Lines>,
     }
 
     struct FakePort(Arc<Mutex<Device>>);
 
-    impl Port for FakePort {}
+    impl Port for FakePort {
+        fn set_lines(&mut self, lines: Lines) -> io::Result<()> {
+            self.0.lock().unwrap().lines.push(lines);
+            Ok(())
+        }
+    }
 
     impl Read for FakePort {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -339,5 +381,21 @@ mod tests {
         wait_until("connect", || connection.status() == Status::Connected);
         drop(connection);
         wait_until("worker exit", || Arc::strong_count(&terminal) == 1);
+    }
+
+    #[test]
+    fn control_lines_are_set_again_when_the_port_comes_back() {
+        let device = Arc::new(Mutex::new(Device::default()));
+        let (_terminal, connection) = start(&device, &Arc::default());
+        wait_until("connected", || connection.status() == Status::Connected);
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(device.lock().unwrap().lines.is_empty(), "untouched until the user asks");
+        let lines = Lines { dtr: Some(true), rts: None };
+        connection.set_lines(lines);
+        wait_until("first", || device.lock().unwrap().lines == [lines]);
+        device.lock().unwrap().unplugged = true;
+        wait_until("waiting", || connection.status() != Status::Connected);
+        device.lock().unwrap().unplugged = false;
+        wait_until("again", || device.lock().unwrap().lines == [lines, lines]);
     }
 }

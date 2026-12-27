@@ -3,6 +3,7 @@
 mod app;
 mod connection;
 mod dialogs;
+mod hex;
 mod keys;
 mod log;
 mod modbus;
@@ -11,12 +12,14 @@ mod rtt;
 mod search;
 mod serial;
 mod session;
+mod split;
 mod ssh;
 mod storage;
 mod tcp;
 mod terminal;
 mod theme;
 mod times;
+mod update;
 mod usb;
 mod widgets;
 

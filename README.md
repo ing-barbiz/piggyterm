@@ -139,6 +139,14 @@ word_order = "high_first"   # high_first, low_first
 
 Which collections are on Auto is stored in `%APPDATA%\piggyterm\settings.toml`, not in the shared files.
 
+## Tabs
+
+A click on a session opens it in a tab with its name in italics, which the next session you click replaces. A double click, on the session or on the tab, keeps the tab. Connecting keeps it too, so a connected session is never replaced.
+
+To see two sessions **side by side**, drag a tab, or a session of the sidebar, to the left or right half of the window. **Show beside** in the right click menu does the same. The bar at the bottom belongs to the side you clicked last, whose name is pink. The × of a side hides it, and its tab stays.
+
+**Duplicate**, in the right click menu of a session, starts a new one with the same settings.
+
 ## Finding a serial port
 
 The name of a port can change, for example on another PC. **Find by**, in the session, chooses how to find it again, for serial and Modbus RTU sessions:
@@ -171,6 +179,8 @@ This applies to serial and RTT sessions.
 
 Write a line in the field below the terminal and press Enter. The list beside it picks the line ending, and the up arrow brings back sent lines. Typing in the terminal itself sends each key at once. Either way the terminal shows only what the device sends back. Over RTT, the firmware must read the channel of the session.
 
+**DTR** and **RTS**, beside the field of a connected serial session, turn these two lines on and off. Many boards use them to reset or to start their bootloader. Until you click them they stay as the system sets them, and they go back to that when you disconnect.
+
 ## Modbus
 
 A Modbus session is a client. It reads one block of registers at regular intervals and shows it in a table.
@@ -197,6 +207,12 @@ A Modbus session is a client. It reads one block of registers at regular interva
 
 Firmware that uses `SEGGER_RTT_SetTerminal` or `SEGGER_RTT_TerminalOut` splits one channel into up to 16 terminals. They are shown together, and text that is not from terminal 0 starts with its label, such as `[1]`.
 
+## Bytes
+
+**Hex**, at the bottom right of serial and RTT sessions, shows the last 320,000 bytes received as hexadecimal numbers, with their characters beside them. The ones that came before you turned it on are there too.
+
+**Clear** forgets the output of a session, both text and bytes. The line of the cursor stays, as it may be a prompt, and so do the logs.
+
 ## Time of each line
 
 **Time**, at the bottom right, shows beside each line when its first character came, on the clock of this PC. It is off until you turn it on, for one session at a time, and SSH sessions do not have it. Lines that came before you turned it on have their time too. The times are not part of the text, so copying and searching work as before. The choice is stored in `settings.toml`, not in the shared files.
@@ -216,12 +232,17 @@ Logs are in `%APPDATA%\piggyterm\logs\<collection>`, with one file per session a
 | Ctrl+F | Find in the output, except in SSH sessions |
 | Ctrl+Shift+F | Find in the output, in all sessions |
 | Ctrl+Tab | Next tab |
+| Ctrl+Plus / Minus / 0 | Larger, smaller or normal text in the terminals |
 | Ctrl+C | Copy the selection, or interrupt when nothing is selected |
 | Ctrl+V | Paste |
 | Right click | Copy the selection, or paste |
 | Shift+PageUp / PageDown | Scroll the history |
 
-On macOS, use Cmd+T, Cmd+W, Cmd+F, Cmd+C and Cmd+V. Ctrl+C always interrupts.
+On macOS, use Cmd+T, Cmd+W, Cmd+F, Cmd+C and Cmd+V, and Cmd+Plus, Minus or 0. Ctrl+C always interrupts.
+
+## New versions
+
+When it starts, piggyterm asks GitHub for the number of the latest version, and shows a line at the bottom of the sidebar if it is newer. It sends nothing about you or your sessions, and it never downloads anything by itself. To turn this off, right click the logo and clear **Look for new versions**.
 
 ## License
 

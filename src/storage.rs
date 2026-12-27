@@ -27,6 +27,12 @@ pub struct Settings {
     /// Sessions that show when each line came.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub times: Vec<String>,
+    /// The size of the text in terminals, when changed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_size: Option<f32>,
+    /// Whether to leave GitHub alone, and not look for new versions.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub skip_update_check: bool,
 }
 
 #[derive(Serialize, Deserialize)]

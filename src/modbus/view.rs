@@ -202,7 +202,7 @@ impl Panel {
             }
         };
         let color = if action(text).is_some() { theme::TEXT } else { theme::YELLOW };
-        let id = value_field_id();
+        let id = ui.scope_id().with("modbus-value");
         let output = TextEdit::singleline(text)
             .id(id)
             .font(egui::TextStyle::Monospace)
@@ -239,10 +239,6 @@ impl Panel {
             self.editing = None;
         }
     }
-}
-
-pub fn value_field_id() -> egui::Id {
-    egui::Id::unique("modbus-value")
 }
 
 fn controls(ui: &mut egui::Ui, config: &mut ModbusConfig) {

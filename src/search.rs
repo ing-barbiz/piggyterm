@@ -209,10 +209,6 @@ impl Default for Search {
     }
 }
 
-pub fn field_id() -> egui::Id {
-    egui::Id::unique("search-field")
-}
-
 impl Search {
     pub fn open(&mut self) {
         self.open = true;
@@ -515,8 +511,9 @@ impl Search {
                         (_, count, None) => (format!("{count} found"), theme::MUTED),
                     };
                     ui.label(RichText::new(note).small().color(color));
+                    let id = ui.scope_id().with("search-field");
                     let field = TextEdit::singleline(&mut self.text)
-                        .id(field_id())
+                        .id(id)
                         .hint_text("Find")
                         .margin(Margin::symmetric(10, 8))
                         .desired_width(f32::INFINITY);
@@ -530,7 +527,7 @@ impl Search {
                         let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), end);
                         let mut state = output.state;
                         state.cursor.set_char_range(Some(all));
-                        state.store(ui.ctx(), field_id());
+                        state.store(ui.ctx(), id);
                         field.request_focus();
                         self.focus = !field.has_focus();
                     }

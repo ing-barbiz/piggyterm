@@ -12,13 +12,13 @@ use alacritty_terminal::term::{Config, Term, TermMode, viewport_to_point};
 use alacritty_terminal::vte::ansi::{CursorShape, Processor};
 use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 
+use crate::hex::Bytes;
 use crate::log::Log;
 use crate::platform::{COPY_INTERRUPTS, local_time};
-use crate::search::Search;
+use crate::search::{Search, wraps};
 use crate::times::{self, Times};
 use crate::{keys, theme};
 
-const FONT: FontId = FontId::monospace(14.0);
 pub const HISTORY: usize = 20_000;
 /// The history grows a little more before it is cut, so that every row that leaves it is counted.
 const SLACK: usize = 6_000;
@@ -75,6 +75,7 @@ pub struct Terminal {
     held: usize,
     times: Times,
     pub show_times: bool,
+    pub bytes: Bytes,
 }
 
 impl Terminal {
@@ -97,6 +98,7 @@ impl Terminal {
             held: 0,
             times: Times::default(),
             show_times: false,
+            bytes: Bytes::default(),
         }
     }
 
@@ -123,6 +125,7 @@ impl Terminal {
         if let Some(log) = &mut self.log {
             log.feed(bytes);
         }
+        self.bytes.push(bytes);
         let now = local_time().1.into();
         for bytes in bytes.chunks(FEED).flat_map(times::split_at_erasures) {
             self.advance(bytes, &now);
@@ -167,6 +170,30 @@ impl Terminal {
             let top = self.term.topmost_line();
             self.term.selection = self.term.selection.take().filter(|s| !s.intersects_range(..top));
         }
+        self.count_held();
+    }
+
+    /// Forgets the output, except the line of the cursor, which may be a prompt.
+    pub fn clear(&mut self) {
+        self.bytes.clear();
+        // The screen of a full-screen program is not ours to clear.
+        if self.term.mode().contains(TermMode::ALT_SCREEN) {
+            return;
+        }
+        self.version += 1;
+        self.term.selection = None;
+        let cursor = self.term.grid().cursor.point.line;
+        let mut first = cursor;
+        while first > 0 && wraps(&self.term, first - 1) {
+            first -= 1;
+        }
+        let grid = self.term.grid_mut();
+        grid.scroll_up(&(Line(0)..Line(self.size.lines as i32)), first.0 as usize);
+        grid.cursor.point.line = cursor - first;
+        let gone = grid.history_size();
+        grid.clear_history();
+        self.dropped += gone as i64;
+        self.times.forget(gone);
         self.count_held();
     }
 
@@ -243,8 +270,9 @@ impl Terminal {
     /// `take_focus` is cleared once the terminal has the keyboard: egui refuses it for a
     /// moment after a dialog closes, so the request may need more than one frame.
     pub fn show(&mut self, ui: &mut egui::Ui, take_focus: &mut bool) -> Vec<u8> {
+        let font = theme::terminal_font(ui);
         // Measured over a run, so that long rows do not drift from the grid.
-        let run = ui.painter().layout_no_wrap("M".repeat(100), FONT, theme::TEXT);
+        let run = ui.painter().layout_no_wrap("M".repeat(100), font.clone(), theme::TEXT);
         let cell = vec2(run.size().x / 100.0, run.size().y.round());
 
         self.search.update(&self.term, self.dropped, self.version, ui.ctx());
@@ -290,9 +318,9 @@ impl Terminal {
             self.term.scroll_display(Scroll::Bottom);
         }
         if self.show_times && !self.term.mode().contains(TermMode::ALT_SCREEN) {
-            self.paint_times(&painter, rect.min - vec2(gutter, 0.0), cell);
+            self.paint_times(&painter, rect.min - vec2(gutter, 0.0), cell, &font);
         }
-        self.paint(ui.painter_at(rect), rect.min, cell, response.has_focus());
+        self.paint(ui.painter_at(rect), rect.min, cell, &font, response.has_focus());
         *take_focus |= self.search.show(ui, rect, &mut self.term, self.dropped);
         out
     }
@@ -402,17 +430,17 @@ impl Terminal {
         }
     }
 
-    fn paint_times(&self, painter: &egui::Painter, origin: Pos2, cell: egui::Vec2) {
+    fn paint_times(&self, painter: &egui::Painter, origin: Pos2, cell: egui::Vec2, font: &FontId) {
         let first = Line(-(self.term.grid().display_offset() as i32));
         for row in 0..self.size.lines {
             if let Some(time) = self.times.of(&self.term, first + row) {
                 let position = origin + vec2(0.0, row as f32 * cell.y);
-                painter.text(position, Align2::LEFT_TOP, time, FONT, theme::MUTED);
+                painter.text(position, Align2::LEFT_TOP, time, font.clone(), theme::MUTED);
             }
         }
     }
 
-    fn paint(&self, painter: egui::Painter, origin: Pos2, cell: egui::Vec2, focused: bool) {
+    fn paint(&self, painter: egui::Painter, origin: Pos2, cell: egui::Vec2, font: &FontId, focused: bool) {
         let content = self.term.renderable_content();
         let offset = content.display_offset as i32;
         let cursor = content.cursor;
@@ -467,7 +495,7 @@ impl Terminal {
             }
 
             if let Some(arms) = box_arms(item.c).filter(|_| !flags.contains(Flags::HIDDEN)) {
-                run.flush(&painter, cell);
+                run.flush(&painter, cell, font);
                 draw_box(&painter, area, arms, fg);
                 continue;
             }
@@ -477,7 +505,7 @@ impl Terminal {
             let continues = run.next == Some((item.point.line.0, item.point.column.0))
                 && (blank || (c.is_ascii() && run.color == fg));
             if !continues {
-                run.flush(&painter, cell);
+                run.flush(&painter, cell, font);
                 if blank {
                     continue;
                 }
@@ -488,7 +516,7 @@ impl Terminal {
             // Glyphs from fallback fonts have other widths, so nothing may follow them.
             run.next = c.is_ascii().then_some((item.point.line.0, item.point.column.0 + 1));
         }
-        run.flush(&painter, cell);
+        run.flush(&painter, cell, font);
 
         if offset > 0 {
             let height = self.size.lines as f32 * cell.y;
@@ -546,13 +574,13 @@ struct Run {
 }
 
 impl Run {
-    fn flush(&mut self, painter: &egui::Painter, cell: egui::Vec2) {
+    fn flush(&mut self, painter: &egui::Painter, cell: egui::Vec2, font: &FontId) {
         let text = std::mem::take(&mut self.text);
         self.next = None;
         let text = text.trim_end();
         if !text.is_empty() {
             let middle = self.start + vec2(0.0, cell.y / 2.0);
-            painter.text(middle, Align2::LEFT_CENTER, text, FONT, self.color);
+            painter.text(middle, Align2::LEFT_CENTER, text, font.clone(), self.color);
         }
     }
 }
@@ -685,5 +713,30 @@ mod tests {
         terminal.resize(Size { columns: 80, lines: 60 });
         terminal.feed(b"y\n");
         assert_eq!(terminal.held(), 41);
+    }
+
+    #[test]
+    fn clearing_keeps_the_prompt() {
+        let mut terminal = Terminal::new(true);
+        for i in 0..100 {
+            terminal.feed(format!("line {i}\n").as_bytes());
+        }
+        terminal.feed(b"shell> ");
+        terminal.clear();
+        assert_eq!(terminal.text().trim_end(), "shell>");
+        assert_eq!(terminal.held(), 1);
+        terminal.feed(b"run\nnext");
+        assert_eq!(terminal.text().trim_end(), "shell> run\nnext");
+        terminal.show_times = true;
+        assert!(terminal.times.of(&terminal.term, Line(1)).is_some());
+        // The marks of a search stay in place.
+        terminal.find("next", false);
+        terminal.update_search();
+        assert_eq!(terminal.search.visible(&terminal.term).len(), 1);
+        // A prompt longer than a row stays whole.
+        terminal.feed(format!("\n{}", "x".repeat(100)).as_bytes());
+        terminal.clear();
+        assert_eq!(terminal.text().matches('x').count(), 100);
+        assert_eq!(terminal.held(), 2);
     }
 }
