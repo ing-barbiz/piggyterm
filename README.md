@@ -145,6 +145,15 @@ A Modbus session is a client. It reads one block of registers at regular interva
 - **To write** a coil or a holding register, click its value, type the new one and press Enter. Escape cancels. A write is sent once and never repeated, and the block is read again after it. One register is written with function 6, and 32-bit values with function 16.
 - **Traffic** shows the bytes sent and received. This is also what the log saves.
 
+## Find
+
+**Find**, at the bottom right or with Ctrl+F, searches everything the terminal still holds, up to 20,000 lines back. In a Modbus session it searches the traffic. In SSH sessions Ctrl+F goes to the remote program, so use Ctrl+Shift+F.
+
+- Enter goes to older matches, Shift+Enter to newer ones, and Escape closes the search. The match stays selected, ready to be copied.
+- **.\*** turns on regular expressions, such as `^\[E\].*sensor \d+` or `failed$`.
+- **List** shows below the terminal all the lines that match, and only those. Click one to see it beside the list with the lines before and after it, from 3 to 100 on each side.
+- Capital letters matter only if you write some: `error` also finds `ERROR`, while `Error` finds only itself.
+
 ## RTT probes
 
 - **J-Link** uses the SEGGER software installed on the PC (64-bit), so its drivers stay as they are. One J-Link session can be connected at a time. piggyterm never updates the firmware of the probe.
@@ -166,13 +175,15 @@ Logs are in `%APPDATA%\piggyterm\logs\<collection>`, with one file per session a
 |---|---|
 | Ctrl+Shift+T | New session |
 | Ctrl+Shift+W | Close tab, and disconnect unless its collection is on Auto |
+| Ctrl+F | Find in the output, except in SSH sessions |
+| Ctrl+Shift+F | Find in the output, in all sessions |
 | Ctrl+Tab | Next tab |
 | Ctrl+C | Copy the selection, or interrupt when nothing is selected |
 | Ctrl+V | Paste |
 | Right click | Copy the selection, or paste |
 | Shift+PageUp / PageDown | Scroll the history |
 
-On macOS, use Cmd+T, Cmd+W, Cmd+C and Cmd+V. Ctrl+C always interrupts.
+On macOS, use Cmd+T, Cmd+W, Cmd+F, Cmd+C and Cmd+V. Ctrl+C always interrupts.
 
 ## License
 

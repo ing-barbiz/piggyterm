@@ -22,6 +22,9 @@ use crate::widgets::{arrow, choice, dot, logo, primary, quiet, switch};
 
 const NEW_SESSION: KeyboardShortcut = KeyboardShortcut::new(SHORTCUT, Key::T);
 const CLOSE_TAB: KeyboardShortcut = KeyboardShortcut::new(SHORTCUT, Key::W);
+const FIND: KeyboardShortcut = KeyboardShortcut::new(SHORTCUT, Key::F);
+/// Outside SSH, where Ctrl+F belongs to the remote programs.
+const FIND_SHORT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
 const NEXT_TAB: KeyboardShortcut = KeyboardShortcut::new(Modifiers::CTRL, Key::Tab);
 
 struct Session {
@@ -285,7 +288,7 @@ impl App {
                     }
                 });
             }
-            Some("send" | "log" | "modbus") => {
+            Some("send" | "log" | "modbus" | "find") => {
                 // A target that answers with what it receives.
                 let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
                 let server = listener.local_addr().unwrap().to_string();
@@ -315,6 +318,12 @@ impl App {
                 self.open(plc);
                 if mode != Some("modbus") {
                     self.open(id);
+                }
+                if mode == Some("find") {
+                    self.find();
+                    let mut terminal = self.session(id).unwrap().terminal.lock().unwrap();
+                    terminal.feed(DEMO_BOOT.as_bytes());
+                    terminal.find(r"sensor( \d)?", true);
                 }
             }
             Some("modbus-dialog") => {
@@ -766,10 +775,23 @@ impl App {
                 self.close(id);
             }
         }
+        let session = self.current.and_then(|id| self.session(id));
+        let remote = session.is_none_or(|s| matches!(s.saved.config, SessionConfig::Ssh(_)));
+        if pressed(FIND) || (!remote && pressed(FIND_SHORT)) {
+            self.find();
+        }
         if pressed(NEXT_TAB) && !self.tabs.is_empty() {
             let i = self.tabs.iter().position(|t| Some(*t) == self.current).unwrap_or(0);
             self.open(self.tabs[(i + 1) % self.tabs.len()]);
         }
+    }
+
+    /// Opens the search in the terminal, which for Modbus is the traffic.
+    fn find(&mut self) {
+        let Some(session) = self.current.and_then(|id| self.session(id)) else { return };
+        session.terminal.lock().unwrap().search.open();
+        session.modbus.open_traffic();
+        self.focus_terminal = false;
     }
 
     fn apply(&mut self, action: Action) {
@@ -1060,6 +1082,7 @@ impl App {
         let status = session.status();
         let mut toggled = false;
         let mut show_log = None;
+        let mut find = false;
         ui.horizontal(|ui| {
             let (label, color) = match &status {
                 Status::Connected => ("Connected".to_owned(), theme::TEXT),
@@ -1090,6 +1113,7 @@ impl App {
                         }
                     });
                 });
+                find = ui.add(quiet("Find")).on_hover_text(format!("Search the output ({SHORTCUT_NAME}F)")).clicked();
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.label(RichText::new(session.saved.config.summary()).color(theme::MUTED));
                     // Long reasons are cut, and shown whole under the pointer.
@@ -1098,6 +1122,9 @@ impl App {
             });
         });
         self.focus_terminal |= toggled;
+        if find {
+            self.find();
+        }
         if let Some(id) = show_log {
             self.show_log(id);
         }
@@ -1908,6 +1935,66 @@ mod tests {
         target.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         target.read_exact(&mut received).unwrap();
         assert_eq!(String::from_utf8(received).unwrap(), expected);
+    }
+
+    #[test]
+    fn output_can_be_searched_with_the_keyboard() {
+        let mut h = Harness::new();
+        h.text("one two one");
+        h.wait_screen("echo", |s| s.starts_with("one two one"));
+        h.key(Key::F, SHORTCUT);
+        h.frame(vec![]);
+        h.frame(vec![]);
+        h.text("one");
+        let selected = |h: &mut Harness| {
+            let id = h.id;
+            let terminal = h.app.session(id).unwrap().terminal.lock().unwrap();
+            let range = terminal.term().selection.as_ref()?.to_range(terminal.term())?;
+            Some((range.start.column.0, range.end.column.0))
+        };
+        assert_eq!(selected(&mut h), Some((8, 10)));
+        h.key(Key::Enter, Modifiers::NONE);
+        assert_eq!(selected(&mut h), Some((0, 2)));
+        h.key(Key::Enter, Modifiers::SHIFT);
+        assert_eq!(selected(&mut h), Some((8, 10)));
+        // The field had the keyboard all along. Closing gives it back, and keeps the match selected.
+        h.key(Key::Escape, Modifiers::NONE);
+        assert_eq!(selected(&mut h), Some((8, 10)));
+        h.frame(vec![]);
+        h.frame(vec![]);
+        h.text("!");
+        h.wait_screen("echo", |s| s.starts_with("one two one!"));
+    }
+
+    #[test]
+    fn a_line_of_the_list_opens_its_context() {
+        let mut h = Harness::new();
+        let id = h.id;
+        for i in 0..200 {
+            let line = if i % 50 == 20 { format!("[E] number {i}\n") } else { format!("[I] number {i}\n") };
+            h.app.session(id).unwrap().terminal.lock().unwrap().feed(line.as_bytes());
+        }
+        h.key(Key::F, Modifiers::COMMAND);
+        h.frame(vec![]);
+        h.app.session(id).unwrap().terminal.lock().unwrap().search.set("[E]", false);
+        for _ in 0..4 {
+            h.frame(vec![]);
+        }
+        // The list has four lines, below the terminal.
+        let chosen = |h: &mut Harness| {
+            let session = h.app.session(id).unwrap();
+            let terminal = session.terminal.lock().unwrap();
+            terminal.search.context_for_test(terminal.term(), terminal.dropped())
+        };
+        let mut seen = Vec::new();
+        for y in (300..520).step_by(8) {
+            h.click(egui::pos2(330.0, y as f32));
+            seen.extend(chosen(&mut h));
+        }
+        seen.dedup();
+        assert_eq!(seen.len(), 4, "{seen:?}");
+        let expected: Vec<_> = (15..=25).map(|i| format!("[{}] number {i}", if i == 20 { 'E' } else { 'I' })).collect();
+        assert_eq!(seen[0], expected);
     }
 
     #[test]

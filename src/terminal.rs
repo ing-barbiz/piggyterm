@@ -13,10 +13,16 @@ use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke
 
 use crate::log::Log;
 use crate::platform::COPY_INTERRUPTS;
+use crate::search::Search;
 use crate::{keys, theme};
 
 const FONT: FontId = FontId::monospace(14.0);
 const HISTORY: usize = 20_000;
+/// The history grows a little more before it is cut, so that every row that leaves it is counted.
+const SLACK: usize = 6_000;
+const CUT_AFTER: usize = 1_000;
+/// Even if made of empty lines only, this fits in the slack.
+const FEED: usize = 4_096;
 
 #[derive(Clone, Copy, PartialEq)]
 struct Size {
@@ -58,13 +64,18 @@ pub struct Terminal {
     lf_is_newline: bool,
     /// Where to save what is received.
     pub log: Option<Log>,
+    pub search: Search,
+    /// Changes with what is in the terminal.
+    version: u64,
+    /// How many rows left the history.
+    dropped: i64,
 }
 
 impl Terminal {
     pub fn new(lf_is_newline: bool) -> Self {
         let size = Size { columns: 80, lines: 24 };
         let (tx, replies) = std::sync::mpsc::channel();
-        let config = Config { scrolling_history: HISTORY, ..Default::default() };
+        let config = Config { scrolling_history: HISTORY + SLACK, ..Default::default() };
         Self {
             term: Term::new(config, &size, Replies(tx)),
             parser: Processor::new(),
@@ -74,6 +85,9 @@ impl Terminal {
             wheel: 0.0,
             lf_is_newline,
             log: None,
+            search: Search::default(),
+            version: 0,
+            dropped: 0,
         }
     }
 
@@ -91,9 +105,24 @@ impl Terminal {
     }
 
     pub fn feed(&mut self, bytes: &[u8]) {
+        self.version += 1;
         if let Some(log) = &mut self.log {
             log.feed(bytes);
         }
+        for bytes in bytes.chunks(FEED) {
+            self.advance(bytes);
+        }
+        for reply in self.replies.try_iter() {
+            if let Some(tx) = &self.reply_to {
+                let _ = tx.send(reply.into_bytes());
+            }
+        }
+    }
+
+    fn advance(&mut self, bytes: &[u8]) {
+        let history =
+            |term: &Term<Replies>| (!term.mode().contains(TermMode::ALT_SCREEN)).then(|| term.grid().history_size());
+        let before = history(&self.term);
         if self.lf_is_newline {
             for part in bytes.split_inclusive(|b| *b == b'\n') {
                 if let Some(line) = part.strip_suffix(b"\n") {
@@ -106,11 +135,65 @@ impl Terminal {
         } else {
             self.parser.advance(&mut self.term, bytes);
         }
-        for reply in self.replies.try_iter() {
-            if let Some(tx) = &self.reply_to {
-                let _ = tx.send(reply.into_bytes());
-            }
+        // Full-screen programs have a screen of their own, without history.
+        let (Some(before), Some(after)) = (before, history(&self.term)) else { return };
+        if after < before {
+            // The program cleared it.
+            self.dropped += (before - after) as i64;
+        } else if after > HISTORY + CUT_AFTER {
+            self.dropped += (after - HISTORY) as i64;
+            let grid = self.term.grid_mut();
+            grid.update_history(HISTORY);
+            grid.update_history(HISTORY + SLACK);
+            let top = self.term.topmost_line();
+            self.term.selection = self.term.selection.take().filter(|s| !s.intersects_range(..top));
         }
+    }
+
+    fn resize(&mut self, size: Size) {
+        if size == self.size {
+            return;
+        }
+        let same_rows = size.columns == self.size.columns || self.term.mode().contains(TermMode::ALT_SCREEN);
+        self.size = size;
+        self.version += 1;
+        if same_rows {
+            self.term.resize(size);
+        } else {
+            self.search.keep_chosen(&mut self.term, self.dropped, |term| term.resize(size));
+        }
+    }
+
+    #[cfg(test)]
+    pub fn dropped(&self) -> i64 {
+        self.dropped
+    }
+
+    #[cfg(test)]
+    pub fn update_search(&mut self) {
+        self.search.update(&self.term, self.dropped, self.version, &egui::Context::default());
+    }
+
+    /// Opens a search with its list, for `--demo find` and the tests.
+    pub fn find(&mut self, text: &str, is_regex: bool) {
+        self.search.open();
+        self.search.set(text, is_regex);
+        self.search.step(&mut self.term, self.dropped, true);
+    }
+
+    #[cfg(test)]
+    pub fn resize_for_test(&mut self, columns: usize) {
+        self.resize(Size { columns, ..self.size });
+    }
+
+    #[cfg(test)]
+    pub fn term(&self) -> &Term<impl EventListener + use<>> {
+        &self.term
+    }
+
+    #[cfg(test)]
+    pub fn term_mut(&mut self) -> &mut Term<impl EventListener + use<>> {
+        &mut self.term
     }
 
     /// The visible text.
@@ -130,12 +213,11 @@ impl Terminal {
         let run = ui.painter().layout_no_wrap("M".repeat(100), FONT, theme::TEXT);
         let cell = vec2(run.size().x / 100.0, run.size().y.round());
 
+        self.search.update(&self.term, self.dropped, self.version, ui.ctx());
+        self.search.show_list(ui, &mut self.term, self.dropped);
         let area = ui.available_size();
         let size = Size { columns: ((area.x / cell.x) as usize).max(2), lines: ((area.y / cell.y) as usize).max(1) };
-        if size != self.size {
-            self.size = size;
-            self.term.resize(size);
-        }
+        self.resize(size);
 
         let (rect, response) = ui.allocate_exact_size(area, Sense::click_and_drag());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Terminal, true, "Terminal"));
@@ -168,6 +250,7 @@ impl Terminal {
             self.term.scroll_display(Scroll::Bottom);
         }
         self.paint(ui.painter_at(rect), rect.min, cell, response.has_focus());
+        *take_focus |= self.search.show(ui, rect, &mut self.term, self.dropped);
         out
     }
 
@@ -284,6 +367,7 @@ impl Terminal {
         let position =
             |line: i32, column: usize| origin + vec2(column as f32 * cell.x, (line + offset) as f32 * cell.y);
 
+        let matches = self.search.visible(&self.term);
         let mut run = Run::default();
         for item in content.display_iter {
             let flags = item.flags;
@@ -301,6 +385,14 @@ impl Terminal {
             }
             if content.selection.is_some_and(|s| s.contains(item.point)) {
                 bg = theme::TEXT_SELECTION;
+            }
+            let before = matches.partition_point(|m| m.0 <= item.point);
+            if let Some((start, _)) = before.checked_sub(1).map(|i| matches[i]).filter(|m| item.point <= m.1) {
+                if content.selection.is_some_and(|s| s.start == start) {
+                    (fg, bg) = (theme::BG, theme::YELLOW);
+                } else {
+                    bg = theme::MATCH;
+                }
             }
             if at_cursor && focused {
                 (fg, bg) = (theme::BG, theme::PINK);

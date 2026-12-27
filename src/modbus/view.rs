@@ -64,10 +64,12 @@ impl Panel {
         let mut config = config.clone();
         let old = config.clone();
         if self.traffic {
+            // The list of a search needs room too.
+            let smallest = if terminal.lock().unwrap().search.shows_list() { 320.0 } else { 60.0 };
             Side::bottom("traffic")
                 .resizable(true)
                 .default_size(180.0)
-                .size_range(60.0..=400.0)
+                .size_range(smallest..=400.0)
                 .frame(Frame::new())
                 .show(ui, |ui| {
                     // There is nothing to type, so what it returns is not used.

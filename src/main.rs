@@ -8,6 +8,7 @@ mod log;
 mod modbus;
 mod platform;
 mod rtt;
+mod search;
 mod serial;
 mod session;
 mod ssh;

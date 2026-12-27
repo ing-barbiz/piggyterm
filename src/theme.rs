@@ -16,6 +16,8 @@ pub const TEXT: Color32 = Color32::from_rgb(0xec, 0xe6, 0xe8);
 pub const MUTED: Color32 = Color32::from_rgb(0xa9, 0x9f, 0xa3);
 pub const PINK: Color32 = Color32::from_rgb(0xff, 0x9d, 0xb0);
 pub const YELLOW: Color32 = Color32::from_rgb(0xf0, 0xcf, 0x8a);
+/// Behind the matches of a search. The selected one is yellow.
+pub const MATCH: Color32 = Color32::from_rgb(0x5a, 0x49, 0x20);
 pub const TEXT_SELECTION: Color32 = Color32::from_rgb(0x5c, 0x3a, 0x44);
 
 const ANSI: [Color32; 16] = [
