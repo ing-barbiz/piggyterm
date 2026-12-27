@@ -13,12 +13,13 @@ use crate::dialogs::{self, Answer, Dialog, Id, SessionForm};
 use crate::log::{Log, Target};
 use crate::modbus::{self, ModbusConfig};
 use crate::platform::{self, SHORTCUT, SHORTCUT_NAME};
+use crate::rtt::help;
 use crate::session::{LINE_ENDINGS, LineEnding, SavedSession, SessionConfig};
 use crate::ssh::{Local, config_file};
 use crate::storage::{self, Settings};
 use crate::terminal::{HISTORY, Terminal};
 use crate::theme;
-use crate::widgets::{arrow, choice, dot, logo, primary, quiet, switch};
+use crate::widgets::{arrow, choice, dot, help_link, logo, primary, quiet, switch};
 
 const NEW_SESSION: KeyboardShortcut = KeyboardShortcut::new(SHORTCUT, Key::T);
 const CLOSE_TAB: KeyboardShortcut = KeyboardShortcut::new(SHORTCUT, Key::W);
@@ -252,6 +253,24 @@ impl App {
         self.open(id);
         match mode {
             Some("dialog") => self.new_session_form(bench),
+            Some("no-jlink") => {
+                crate::rtt::hide_jlink_software();
+                let mut form = SessionForm::new(bench);
+                form.fill(rtt);
+                self.dialog = Some(Dialog::Session(form));
+            }
+            Some(missing @ ("no-jlink-connected" | "no-st-driver")) => {
+                let session = self.groups.iter().flat_map(|g| &g.sessions).find(|s| s.saved == rtt).unwrap().id;
+                if missing == "no-jlink-connected" {
+                    crate::rtt::hide_jlink_software();
+                    self.connect(session);
+                } else {
+                    let open = || Err(std::io::Error::other(help::NO_ST_DRIVER));
+                    let (terminal, retry) = (self.session(session).unwrap().terminal.clone(), rtt.config.retry());
+                    self.session(session).unwrap().connection = Some(Connection::start(terminal, open, retry, || {}));
+                }
+                self.open(session);
+            }
             Some("rtt" | "target") => {
                 let mut form = SessionForm::new(bench);
                 form.fill(rtt);
@@ -1133,6 +1152,7 @@ impl App {
                     let label = rival.map_or("Not connected".to_owned(), |name| format!("Port used by {name}"));
                     (label, theme::MUTED)
                 }
+                Status::Waiting(reason) if help::link(reason).is_some() => (reason.clone(), theme::YELLOW),
                 Status::Waiting(reason) => (format!("Waiting: {reason}"), theme::YELLOW),
                 Status::Stopped(halt) => (halt.message.clone(), theme::YELLOW),
             };
@@ -1171,8 +1191,13 @@ impl App {
                 history_bar(ui, session.terminal.lock().unwrap().held());
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.label(RichText::new(session.saved.config.summary()).color(theme::MUTED));
-                    // Long reasons are cut, and shown whole under the pointer.
-                    ui.add(egui::Label::new(RichText::new(label).color(color)).truncate());
+                    if help::link(&label).is_some() {
+                        ui.label(RichText::new(&label).color(color));
+                        help_link(ui, &label, false);
+                    } else {
+                        // Long reasons are cut, and shown whole under the pointer.
+                        ui.add(egui::Label::new(RichText::new(label).color(color)).truncate());
+                    }
                 });
             });
         });

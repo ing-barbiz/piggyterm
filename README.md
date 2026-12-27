@@ -27,6 +27,8 @@ Get the file for your system from the [latest release](https://github.com/ing-ba
 
 This page gives the folders and shortcuts of Windows. On macOS, `%APPDATA%\piggyterm` is `~/Library/Application Support/piggyterm`, passwords are kept in the Keychain, and serial ports have names such as `/dev/cu.usbserial-1`. On Linux, the folder is `~/.config/piggyterm`, the shortcuts are the same as on Windows, and passwords are kept in the keyring of the desktop, such as GNOME Keyring or KWallet.
 
+### Access to the hardware on Linux
+
 Linux does not let every user reach the hardware:
 
 - **Serial ports:** add yourself to their group with `sudo usermod -aG dialout $USER`, then log in again. On Arch the group is `uucp`.
@@ -189,7 +191,7 @@ A Modbus session is a client. It reads one block of registers at regular interva
 ## RTT probes
 
 - **J-Link** uses the SEGGER software installed on the PC (64-bit), so its drivers stay as they are. One J-Link session can be connected at a time. piggyterm never updates the firmware of the probe.
-- **ST-Link and CMSIS-DAP** use [probe-rs](https://probe.rs) and need no other software than the USB driver of the probe. Target names differ from the SEGGER ones.
+- **ST-Link and CMSIS-DAP** use [probe-rs](https://probe.rs) and need no other software than the USB driver of the probe. On Windows, the one for ST-Link comes from [st.com](https://www.st.com). Target names differ from the SEGGER ones.
 
 ### Virtual terminals
 

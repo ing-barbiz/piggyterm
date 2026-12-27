@@ -13,7 +13,7 @@ use crate::ssh::{self, Auth, SshConfig};
 use crate::storage;
 use crate::theme;
 use crate::usb::{FindBy, UsbId};
-use crate::widgets::{arrow, choice, number, primary};
+use crate::widgets::{arrow, choice, help_link, number, primary};
 
 pub type Id = u64;
 
@@ -55,6 +55,9 @@ enum Kind {
     Modbus,
 }
 
+/// The probes found, the kind of link they were listed for, and what it lacks.
+type Probes = (Link, Vec<ProbeInfo>, Option<&'static str>);
+
 /// Keeps the settings of every kind, so that switching between them loses nothing.
 pub struct SessionForm {
     pub edit: Option<Id>,
@@ -69,8 +72,7 @@ pub struct SessionForm {
     rtt: RttConfig,
     modbus: ModbusConfig,
     ports: Vec<serial::PortInfo>,
-    /// The probes found, and the kind of link they were listed for.
-    probes: Option<(Link, Vec<ProbeInfo>)>,
+    probes: Option<Probes>,
     search: TargetSearch,
 }
 
@@ -342,6 +344,16 @@ fn session_fields(ui: &mut egui::Ui, form: &mut SessionForm, groups: &[(Id, Stri
             &mut form.serial.lf_is_newline
         }
         Kind::Rtt => {
+            if let Some(missing) = form.probes.as_ref().filter(|p| p.0 == form.rtt.link).and_then(|p| p.2) {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(missing).small().color(theme::YELLOW));
+                    if help_link(ui, missing, true) {
+                        // It may be there when the user comes back.
+                        form.probes = None;
+                    }
+                });
+                ui.add_space(6.0);
+            }
             grid("rtt-form").show(ui, |ui| rtt_fields(ui, &mut form.rtt, &mut form.probes, &mut form.search));
             &mut form.rtt.lf_is_newline
         }
@@ -606,12 +618,7 @@ fn target_picker(ui: &mut egui::Ui, target: &mut String, targets: Option<&[Strin
     });
 }
 
-fn rtt_fields(
-    ui: &mut egui::Ui,
-    config: &mut RttConfig,
-    probes: &mut Option<(Link, Vec<ProbeInfo>)>,
-    search: &mut TargetSearch,
-) {
+fn rtt_fields(ui: &mut egui::Ui, config: &mut RttConfig, probes: &mut Option<Probes>, search: &mut TargetSearch) {
     field(ui, "Connection", |ui| {
         let before = config.link;
         choice(ui, "link", &mut config.link, &rtt::LINKS.map(|(v, n)| (v, n.into())));
@@ -629,12 +636,13 @@ fn rtt_fields(
         ui.end_row();
         return;
     }
-    if probes.as_ref().is_none_or(|(link, _)| *link != config.link) {
-        *probes = Some((config.link, rtt::probes(config.link)));
+    if probes.as_ref().is_none_or(|(link, ..)| *link != config.link) {
+        *probes = Some((config.link, rtt::probes(config.link), rtt::missing(config.link)));
     }
+    let missing = probes.as_ref().and_then(|(.., missing)| *missing);
     field(ui, "Probe serial number", |ui| {
         let opened = text_or_list(ui, &mut config.probe, "Any", "Connected probes", |ui, text| {
-            let found = probes.as_ref().map_or(&[][..], |(_, p)| p);
+            let found = probes.as_ref().map_or(&[][..], |(_, p, _)| p);
             if ui.button("Any").clicked() {
                 text.clear();
             }
@@ -644,7 +652,7 @@ fn rtt_fields(
                 }
             }
             if found.is_empty() {
-                ui.label(RichText::new("No probes found").color(theme::MUTED));
+                ui.label(RichText::new(missing.unwrap_or("No probes found")).color(theme::MUTED));
             }
         });
         if opened {

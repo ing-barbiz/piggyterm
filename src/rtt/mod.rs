@@ -1,5 +1,6 @@
 //! RTT settings, and the ways to reach a target.
 
+pub mod help;
 mod jlink;
 mod probe;
 mod terminals;
@@ -184,11 +185,27 @@ pub fn probes(link: Link) -> Vec<ProbeInfo> {
     }
 }
 
+/// Pretends that the SEGGER software is missing, for `--demo no-jlink`.
+pub fn hide_jlink_software() {
+    jlink::HIDDEN.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// What has to be installed or allowed before a link can work, as far as is known without connecting.
+pub fn missing(link: Link) -> Option<&'static str> {
+    match link {
+        Link::JLink => (!jlink::is_installed()).then_some(help::NO_JLINK_SOFTWARE),
+        Link::Probe => probe::all_denied("").then_some(help::NO_USB_ACCESS),
+        Link::Tcp => None,
+    }
+}
+
 /// The targets a link knows. Loads them in the background, and returns `None` meanwhile.
 pub fn targets(link: Link, loaded: impl FnOnce() + Send + 'static) -> Option<&'static [String]> {
     static LISTS: [OnceLock<Vec<String>>; 2] = [const { OnceLock::new() }; 2];
     static STARTED: [std::sync::Once; 2] = [const { std::sync::Once::new() }; 2];
     let (index, load): (_, fn() -> Vec<String>) = match link {
+        // Not loaded, so that they are once it gets installed.
+        Link::JLink if !jlink::is_installed() => return Some(&[]),
         Link::JLink => (0, jlink::targets),
         Link::Probe => (1, probe::targets),
         Link::Tcp => return Some(&[]),

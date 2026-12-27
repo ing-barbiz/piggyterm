@@ -2,12 +2,14 @@
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::io::{self, ErrorKind, Read, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
 
 use libloading::Library;
 
-use super::{IDLE, Interface, ProbeInfo, RttConfig, SEARCH_TIME, Search, parse_number, parse_ranges};
+use super::{IDLE, Interface, ProbeInfo, RttConfig, SEARCH_TIME, Search, help, parse_number, parse_ranges};
 use crate::connection::Port;
 use crate::platform;
 
@@ -98,13 +100,23 @@ struct RttStart {
     reserved: [u32; 3],
 }
 
+pub static HIDDEN: AtomicBool = AtomicBool::new(false);
+
+fn library() -> Option<PathBuf> {
+    platform::jlink_library().filter(|_| !HIDDEN.load(Ordering::Relaxed))
+}
+
+pub fn is_installed() -> bool {
+    library().is_some()
+}
+
 /// The installed DLL. A missing one is looked for again, in case it gets installed.
 fn dll() -> Result<&'static Dll, String> {
     static DLL: OnceLock<Dll> = OnceLock::new();
     if let Some(dll) = DLL.get() {
         return Ok(dll);
     }
-    let path = platform::jlink_library().ok_or("J-Link software not found. Install it from segger.com")?;
+    let path = library().ok_or(help::NO_JLINK_SOFTWARE)?;
     let loaded = Dll::load(&path).map_err(|e| format!("Cannot load {}: {e}", path.display()))?;
     Ok(DLL.get_or_init(|| loaded))
 }

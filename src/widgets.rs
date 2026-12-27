@@ -22,6 +22,18 @@ pub fn choice<T: Copy + PartialEq>(ui: &mut egui::Ui, id: &str, value: &mut T, o
     });
 }
 
+/// The page that helps with a message, if there is one. Returns whether it was opened.
+pub fn help_link(ui: &mut egui::Ui, message: &str, small: bool) -> bool {
+    let Some((label, page)) = crate::rtt::help::link(message) else { return false };
+    let text = RichText::new(label).color(theme::PINK).underline();
+    let link = egui::Label::new(if small { text.small() } else { text }).sense(Sense::click()).selectable(false);
+    let link = ui.add(link).on_hover_text(page).on_hover_cursor(egui::CursorIcon::PointingHand);
+    if link.clicked() {
+        ui.ctx().open_url(egui::OpenUrl::new_tab(page));
+    }
+    link.clicked()
+}
+
 /// A list of numbers. One that comes from an edited file is offered too.
 pub fn number(ui: &mut egui::Ui, id: &str, value: &mut u32, options: &[u32], unit: &str) {
     let extra = Some(*value).filter(|v| !options.contains(v));

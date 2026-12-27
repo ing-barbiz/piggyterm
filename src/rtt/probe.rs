@@ -4,19 +4,34 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::time::Instant;
 
 use probe_rs::config::Registry;
-use probe_rs::probe::list::Lister;
+use probe_rs::probe::list::{Accessibility, Lister, ProbeListItem};
 use probe_rs::probe::{DebugProbeInfo, WireProtocol};
 use probe_rs::rtt::{self, Rtt, ScanRegion};
 use probe_rs::{Permissions, Session};
 
-use super::{IDLE, Interface, ProbeInfo, RttConfig, SEARCH_TIME, Search, parse_number, parse_ranges};
+use super::{IDLE, Interface, ProbeInfo, RttConfig, SEARCH_TIME, Search, help, parse_number, parse_ranges};
 use crate::connection::Port;
 
 /// probe-rs needs another USB driver for J-Link, so those go through the SEGGER software.
 const SEGGER: u16 = 0x1366;
 
+fn list_with_access() -> Vec<ProbeListItem> {
+    Lister::new().list_all_with_access().into_iter().filter(|p| p.info.vendor_id != SEGGER).collect()
+}
+
 fn list() -> Vec<DebugProbeInfo> {
-    Lister::new().list_all().into_iter().filter(|p| p.vendor_id != SEGGER).collect()
+    list_with_access().into_iter().map(|p| p.info).collect()
+}
+
+/// Whether the system refuses the probe, or all of them without a serial number. Only Linux does.
+pub fn all_denied(wanted: &str) -> bool {
+    cfg!(target_os = "linux") && are_denied(&list_with_access(), wanted)
+}
+
+fn are_denied(probes: &[ProbeListItem], wanted: &str) -> bool {
+    let mut wanted =
+        probes.iter().filter(|p| wanted.is_empty() || p.info.serial_number.as_deref() == Some(wanted)).peekable();
+    wanted.peek().is_some() && wanted.all(|p| p.accessibility == Accessibility::PermissionDenied)
 }
 
 pub fn probes() -> Vec<ProbeInfo> {
@@ -43,6 +58,9 @@ pub fn open(config: &RttConfig) -> Result<Box<dyn Port>, String> {
         .iter()
         .find(|p| wanted.is_empty() || p.serial_number.as_deref() == Some(wanted))
         .ok_or_else(|| if wanted.is_empty() { "No probe found".into() } else { format!("Probe {wanted} not found") })?;
+    if all_denied(wanted) {
+        return Err(help::NO_USB_ACCESS.into());
+    }
     let region = match config.search {
         Search::Automatic => ScanRegion::Ram,
         Search::Ranges => ScanRegion::Ranges(
@@ -54,7 +72,10 @@ pub fn open(config: &RttConfig) -> Result<Box<dyn Port>, String> {
         Search::Exact => ScanRegion::Exact(parse_number(&config.address)?.into()),
     };
 
-    let mut probe = info.open().map_err(|e| format!("Cannot open {}: {}", info.identifier, explain(&e)))?;
+    let mut probe = info.open().map_err(|e| match explain(&e) {
+        e if help::is_driver_missing(info.vendor_id, &e) => help::NO_ST_DRIVER.to_owned(),
+        e => format!("Cannot open {}: {e}", info.identifier),
+    })?;
     let protocol = match config.interface {
         Interface::Swd => WireProtocol::Swd,
         Interface::Jtag => WireProtocol::Jtag,
@@ -141,6 +162,22 @@ fn explain(error: &dyn std::error::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refused_probes_are_told_from_missing_ones() {
+        let probe = |serial: &str, accessibility| {
+            let factory = &probe_rs::probe::stlink::StLinkFactory;
+            let info = DebugProbeInfo::new("STLink V3", 0x0483, 0x3754, Some(serial.into()), factory, None, false);
+            ProbeListItem { info, accessibility }
+        };
+        let probes = [probe("A", Accessibility::PermissionDenied), probe("B", Accessibility::Accessible)];
+        assert!(are_denied(&probes, "A"));
+        assert!(!are_denied(&probes, "B") && !are_denied(&probes, "C"));
+        // Any probe will do, and one works.
+        assert!(!are_denied(&probes, ""));
+        assert!(are_denied(&probes[..1], ""));
+        assert!(!are_denied(&[], ""));
+    }
 
     #[test]
     fn common_targets_are_known() {
