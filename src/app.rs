@@ -11,12 +11,12 @@ use eframe::egui::{
 
 use crate::connection::{Ask, Connection, Status};
 use crate::dialogs::{self, Answer, Dialog, Id, SessionForm};
+use crate::layout::{Layout as Sections, Place};
 use crate::log::{Log, Target};
 use crate::modbus::{self, ModbusConfig};
 use crate::platform::{self, SHORTCUT, SHORTCUT_NAME};
 use crate::rtt::help;
 use crate::session::{LINE_ENDINGS, LineEnding, SavedSession, SessionConfig};
-use crate::split::Split;
 use crate::ssh::{Local, config_file};
 use crate::storage::{self, Settings};
 use crate::terminal::{HISTORY, Terminal};
@@ -110,13 +110,8 @@ pub struct App {
     settings_writable: bool,
     /// The collections, followed by the drafts.
     groups: Vec<Group>,
-    tabs: Vec<Id>,
-    /// The tab that the next session opened with a single click replaces.
-    preview: Option<Id>,
-    /// The session that has the keyboard and the status bar.
-    current: Option<Id>,
-    /// When there is one, `current` is one of the two.
-    split: Option<Split>,
+    /// The open tabs.
+    layout: Sections,
     newer: update::Found,
     next_id: Id,
     dialog: Option<Dialog>,
@@ -168,7 +163,7 @@ enum Action {
     Peek(Id),
     /// In a tab that stays.
     Keep(Id),
-    Beside(Id),
+    Split(Id, Place),
     Duplicate(Id),
     Edit(Id),
     Delete(Id),
@@ -230,10 +225,7 @@ impl App {
             settings: Settings::default(),
             settings_writable: true,
             groups: Vec::new(),
-            tabs: Vec::new(),
-            preview: None,
-            current: None,
-            split: None,
+            layout: Sections::default(),
             newer: update::Found::default(),
             next_id: 0,
             dialog: None,
@@ -387,13 +379,12 @@ impl App {
                     self.session(id).unwrap().hex = true;
                 }
                 if mode == Some("lines") {
-                    self.show_beside(self.groups.iter().flat_map(|g| &g.sessions).next().unwrap().id, false);
+                    self.put(self.groups[0].sessions[0].id, self.layout.front(), Place::Left);
                 }
                 if mode == Some("split") {
-                    self.show_beside(plc, true);
-                    let serial = self.groups.iter().flat_map(|g| &g.sessions).find(|s| s.saved.name == "gateway");
-                    let serial = serial.unwrap().id;
-                    self.show_beside(serial, false);
+                    self.put(plc, self.layout.front(), Place::Right);
+                    let serial = self.groups[0].sessions[0].id;
+                    self.put(serial, self.layout.front(), Place::Below);
                     self.peek(self.groups.last().unwrap().sessions[0].id);
                     self.open(id);
                     self.newer.set("9.9.9".into()).unwrap();
@@ -705,7 +696,7 @@ impl App {
         for rival in self.rivals(id).iter().map(|s| s.id).collect::<Vec<_>>() {
             self.session(rival).unwrap().connection = None;
         }
-        self.keep(id);
+        self.layout.keep(id);
         let ctx = self.ctx.clone();
         if let Some(session) = self.session(id) {
             session.connect(&ctx);
@@ -835,73 +826,28 @@ impl App {
     // Tabs
 
     fn open(&mut self, id: Id) {
-        if !self.tabs.contains(&id) {
-            self.tabs.push(id);
-        }
-        if let (Some(split), Some(current)) = (&mut self.split, self.current) {
-            if !split.has(id) {
-                split.replace(current, id);
-            }
-        }
-        self.current = Some(id);
+        self.layout.open(id);
+        self.opened(id);
+    }
+
+    fn peek(&mut self, id: Id) {
+        self.layout.peek(id);
+        self.opened(id);
+    }
+
+    /// Puts a session in a section, or in a new one beside it.
+    fn put(&mut self, id: Id, section: u64, place: Place) {
+        self.layout.put(id, section, place);
+        self.layout.keep(id);
+        self.opened(id);
+    }
+
+    fn opened(&mut self, id: Id) {
         self.focus_terminal = true;
         // Questions wait for the session to be in front.
         if let Some(session) = self.session(id) {
             session.asked = false;
         }
-    }
-
-    /// Opens a session in the tab of the last one opened this way, unless that is to be kept.
-    fn peek(&mut self, id: Id) {
-        if !self.tabs.contains(&id) {
-            // What is shown on the other side stays there.
-            let old = self.preview.take().filter(|old| self.split.is_none() || self.current == Some(*old));
-            match old.and_then(|old| self.tabs.iter().position(|t| *t == old)) {
-                Some(place) => {
-                    let old = std::mem::replace(&mut self.tabs[place], id);
-                    if let Some(split) = &mut self.split {
-                        split.replace(old, id);
-                    }
-                }
-                None => self.tabs.push(id),
-            }
-            self.preview = Some(id);
-        }
-        self.open(id);
-    }
-
-    /// The tab stays when another session is opened.
-    fn keep(&mut self, id: Id) {
-        self.preview = self.preview.filter(|p| *p != id);
-    }
-
-    /// Shows a session on one side, and what was in front on the other.
-    fn show_beside(&mut self, id: Id, on_right: bool) {
-        let ratio = self.split.map_or(0.5, |s| s.ratio);
-        let other = match self.split {
-            // Dropped where it already is, or in place of the other one.
-            Some(split) if split.has(id) => split.other(id),
-            Some(split) => {
-                if on_right {
-                    split.left
-                } else {
-                    split.right
-                }
-            }
-            None => {
-                let current = self.current.filter(|c| *c != id);
-                let Some(other) = current.or(self.tabs.iter().rev().copied().find(|t| *t != id)) else {
-                    self.open(id);
-                    return self.keep(id);
-                };
-                other
-            }
-        };
-        let (left, right) = if on_right { (other, id) } else { (id, other) };
-        self.split = Some(Split { left, right, ratio });
-        self.open(id);
-        self.keep(id);
-        self.keep(other);
     }
 
     /// Closes a tab. Sessions of an active collection stay connected in the background.
@@ -911,33 +857,19 @@ impl App {
                 session.connection = None;
             }
         }
-        self.tabs.retain(|t| *t != id);
-        self.fix_current();
+        self.focus_terminal |= self.current() == Some(id);
+        self.layout.close(id);
     }
 
     fn drop_lost_tabs(&mut self) {
-        let mut tabs = std::mem::take(&mut self.tabs);
-        tabs.retain(|t| self.session(*t).is_some());
-        self.tabs = tabs;
-        self.fix_current();
+        let before = self.current();
+        let sessions: Vec<_> = self.groups.iter().flat_map(|g| &g.sessions).map(|s| s.id).collect();
+        self.layout.retain(|id| sessions.contains(&id));
+        self.focus_terminal |= self.current() != before;
     }
 
-    fn fix_current(&mut self) {
-        self.preview = self.preview.filter(|p| self.tabs.contains(p));
-        if let Some(split) = self.split {
-            let open = |id: &Id| self.tabs.contains(id);
-            if !(open(&split.left) && open(&split.right)) {
-                self.split = None;
-                if !self.current.is_some_and(|c| open(&c)) {
-                    self.current = [split.left, split.right].into_iter().find(open);
-                    self.focus_terminal = true;
-                }
-            }
-        }
-        if !self.current.is_some_and(|c| self.tabs.contains(&c)) {
-            self.current = self.tabs.last().copied();
-            self.focus_terminal = true;
-        }
+    fn current(&self) -> Option<Id> {
+        self.layout.current()
     }
 
     fn new_session_form(&mut self, group: Id) {
@@ -956,11 +888,11 @@ impl App {
             self.new_session_form(self.drafts());
         }
         if pressed(CLOSE_TAB) {
-            if let Some(id) = self.current {
+            if let Some(id) = self.current() {
                 self.close(id);
             }
         }
-        let session = self.current.and_then(|id| self.session(id));
+        let session = self.current().and_then(|id| self.session(id));
         let remote = session.is_none_or(|s| matches!(s.saved.config, SessionConfig::Ssh(_)));
         if pressed(FIND) || (!remote && pressed(FIND_SHORT)) {
             self.find();
@@ -975,9 +907,10 @@ impl App {
         if pressed(zoom::ZOOM_RESET) {
             self.set_text_size(theme::TEXT_SIZE);
         }
-        if pressed(NEXT_TAB) && !self.tabs.is_empty() {
-            let i = self.tabs.iter().position(|t| Some(*t) == self.current).unwrap_or(0);
-            self.open(self.tabs[(i + 1) % self.tabs.len()]);
+        if pressed(NEXT_TAB) {
+            if let Some(id) = self.layout.next() {
+                self.open(id);
+            }
         }
     }
 
@@ -993,7 +926,7 @@ impl App {
 
     /// Opens the search in the terminal, which for Modbus is the traffic.
     fn find(&mut self) {
-        let Some(session) = self.current.and_then(|id| self.session(id)) else { return };
+        let Some(session) = self.current().and_then(|id| self.session(id)) else { return };
         session.hex = false;
         session.terminal.lock().unwrap().search.open();
         session.modbus.open_traffic();
@@ -1005,9 +938,9 @@ impl App {
             Action::Peek(id) => self.peek(id),
             Action::Keep(id) => {
                 self.open(id);
-                self.keep(id);
+                self.layout.keep(id);
             }
-            Action::Beside(id) => self.show_beside(id, true),
+            Action::Split(id, place) => self.put(id, self.layout.front(), place),
             Action::Duplicate(id) => {
                 let Some(group) = self.group_of(id).map(|g| g.id) else { return };
                 let mut saved = self.session(id).unwrap().saved.clone();
@@ -1210,7 +1143,7 @@ impl App {
         names: &[(Id, String)],
         action: &mut Option<Action>,
     ) {
-        let selected = self.current == Some(session.id);
+        let selected = self.current() == Some(session.id);
         let status = session.status();
         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click_and_drag());
         let name = &session.saved.name;
@@ -1254,8 +1187,8 @@ impl App {
             *action = Some(Action::Peek(session.id));
         }
         response.context_menu(|ui| {
-            if !self.tabs.is_empty() && !selected && ui.button("Show beside").clicked() {
-                *action = Some(Action::Beside(session.id));
+            if let Some(place) = split_menu(ui, &self.layout, session.id, self.layout.front()) {
+                *action = Some(Action::Split(session.id, place));
             }
             if ui.button("Duplicate").clicked() {
                 *action = Some(Action::Duplicate(session.id));
@@ -1276,50 +1209,61 @@ impl App {
         });
     }
 
-    fn tab_bar(&mut self, ui: &mut egui::Ui) {
+    /// The tabs of a section. Returns where they are.
+    fn tab_bar(&mut self, ui: &mut egui::Ui, section: u64) -> Vec<egui::Rect> {
         let mut open = None;
         let mut keep = None;
-        let mut beside = None;
+        let mut split = None;
         let mut close = None;
+        let mut places = Vec::new();
+        let Some(tabs) = self.layout.section(section) else { return places };
+        // With one section only, there is nothing to tell apart.
+        let marked = self.layout.front() == section && self.layout.sections().len() > 1;
         let sessions = || self.groups.iter().flat_map(|g| g.sessions.iter().map(move |s| (g, s)));
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            for id in &self.tabs {
+            let whole = ui.available_width();
+            for id in &tabs.tabs {
                 let Some((group, session)) = sessions().find(|(_, s)| s.id == *id) else {
                     continue;
                 };
-                let selected = self.current == Some(*id);
+                let selected = tabs.shown == Some(*id);
                 let fill = if selected { theme::SELECTED } else { theme::PANEL };
-                // A tab does not know that it needs another row, and would be squeezed at the end of this one.
+                // The dot, the margins of the name and the cross.
+                const AROUND: f32 = 18.0 + 24.0 + 28.0;
                 let font = egui::TextStyle::Button.resolve(ui.style());
                 let name = ui.painter().layout_no_wrap(session.saved.name.clone(), font, theme::TEXT);
-                if ui.available_size_before_wrap().x < name.size().x + 80.0 {
+                // A little more than the name, for the italics.
+                let width = (name.size().x.ceil() + 2.0).min(whole - AROUND - 4.0);
+                // A tab does not know that it needs another row, and would be squeezed at the end of this one.
+                if ui.available_size_before_wrap().x < width + AROUND + 4.0 {
                     ui.end_row();
                 }
-                Frame::new().fill(fill).corner_radius(CornerRadius::same(8)).show(ui, |ui| {
+                let shape = Frame::new().fill(fill).corner_radius(CornerRadius::same(8)).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     let (rect, _) = ui.allocate_exact_size(vec2(18.0, 34.0), Sense::hover());
                     dot(ui.painter(), rect.center() + vec2(3.0, 0.0), &session.status());
                     let color = if selected { theme::TEXT } else { theme::MUTED };
                     let mut title = RichText::new(&session.saved.name).color(color);
-                    if self.preview == Some(*id) {
+                    if tabs.preview == Some(*id) {
                         title = title.italics();
                     }
-                    let tab = Button::new(title).fill(Color32::TRANSPARENT).sense(Sense::click_and_drag());
-                    let tab = ui.add(tab);
+                    let tab = Button::new(title).fill(Color32::TRANSPARENT).truncate().sense(Sense::click_and_drag());
+                    let tab = ui.add_sized([width + 24.0, 34.0], tab);
                     tab.dnd_set_drag_payload(DraggedTab(*id));
                     if tab.double_clicked() {
                         keep = Some(*id);
                     } else if tab.clicked() {
                         open = Some(*id);
                     }
-                    if self.tabs.len() > 1 {
-                        tab.context_menu(|ui| {
-                            if ui.button("Show beside").clicked() {
-                                beside = Some(*id);
-                            }
-                        });
-                    }
+                    tab.context_menu(|ui| {
+                        if let Some(place) = split_menu(ui, &self.layout, *id, section) {
+                            split = Some((*id, place));
+                        }
+                        if ui.button("Close").clicked() {
+                            close = Some(*id);
+                        }
+                    });
                     let hint = if group.active {
                         format!("Close, and stay connected ({SHORTCUT_NAME}W)")
                     } else {
@@ -1330,24 +1274,31 @@ impl App {
                         close = Some(*id);
                     }
                 });
+                let rect = shape.response.rect;
+                if marked && selected {
+                    let line = rect.shrink2(vec2(10.0, 0.0));
+                    ui.painter().hline(line.x_range(), rect.bottom() - 1.0, egui::Stroke::new(2.0, theme::PINK));
+                }
+                places.push(rect);
             }
         });
         if let Some(id) = open {
             self.open(id);
         }
         if let Some(id) = keep {
-            self.keep(id);
+            self.layout.keep(id);
         }
-        if let Some(id) = beside {
-            self.show_beside(id, true);
+        if let Some((id, place)) = split {
+            self.put(id, section, place);
         }
         if let Some(id) = close {
             self.close(id);
         }
+        places
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
-        let Some(current) = self.current else { return };
+        let Some(current) = self.current() else { return };
         let rival = self.rivals(current).first().map(|s| s.saved.name.clone());
         let Some(session) = self.session(current) else { return };
         let status = session.status();
@@ -1529,109 +1480,135 @@ impl App {
         true
     }
 
-    /// The session in front, or two of them side by side.
-    fn panes(&mut self, ui: &mut egui::Ui) {
+    fn sections(&mut self, ui: &mut egui::Ui) {
         let area = ui.max_rect();
-        let Some(split) = self.split else {
-            match self.current {
-                Some(id) => self.pane(ui, id, area),
-                None => {
-                    let frame = Frame::new().inner_margin(Margin::symmetric(16, 12));
-                    frame.show(ui, |ui| self.nothing_open(ui));
-                }
-            }
-            return self.drop_beside(ui, area);
-        };
-        const HANDLE: f32 = 6.0;
-        let middle = area.left() + (area.width() * split.ratio).round();
-        let handle = egui::Rect::from_x_y_ranges(middle - HANDLE / 2.0..=middle + HANDLE / 2.0, area.y_range());
-        self.pane(ui, split.left, area.with_max_x(handle.left()));
-        self.pane(ui, split.right, area.with_min_x(handle.right()));
-        let drag = ui.interact(handle, ui.scope_id().with("split"), Sense::drag());
-        let drag = drag.on_hover_and_drag_cursor(egui::CursorIcon::ResizeHorizontal);
-        let color = if drag.hovered() || drag.dragged() { theme::BORDER } else { theme::PANEL };
-        ui.painter().rect_filled(handle, 0.0, color);
-        if let (Some(pointer), Some(split)) = (drag.interact_pointer_pos().filter(|_| drag.dragged()), &mut self.split)
-        {
-            split.ratio = ((pointer.x - area.left()) / area.width()).clamp(0.25, 0.75);
+        let (sections, handles) = self.layout.arrange(area);
+        for (section, area) in sections {
+            self.section(ui, section, area);
         }
-        self.drop_beside(ui, area);
+        for handle in handles {
+            let id = ui.scope_id().with(("split", handle.split));
+            let drag = ui.interact(handle.rect, id, Sense::drag());
+            let cursor =
+                if handle.beside { egui::CursorIcon::ResizeHorizontal } else { egui::CursorIcon::ResizeVertical };
+            let drag = drag.on_hover_and_drag_cursor(cursor);
+            let color = if drag.hovered() || drag.dragged() { theme::BORDER } else { theme::CONTROL };
+            // Thinner than what can be dragged.
+            let line = handle.rect.shrink2(if handle.beside { vec2(2.0, 0.0) } else { vec2(0.0, 2.0) });
+            ui.painter().rect_filled(handle.rect, 0.0, theme::PANEL);
+            ui.painter().rect_filled(line, 0.0, color);
+            if let Some(pointer) = drag.interact_pointer_pos().filter(|_| drag.dragged()) {
+                let at = (pointer - handle.area.min) / handle.area.size();
+                self.layout.set_ratio(handle.split, if handle.beside { at.x } else { at.y });
+            }
+        }
     }
 
-    /// Shows a dragged session on the side where it is dropped.
-    fn drop_beside(&mut self, ui: &mut egui::Ui, area: egui::Rect) {
+    fn section(&mut self, ui: &mut egui::Ui, section: u64, area: egui::Rect) {
+        // Something drawn before may have closed it.
+        if self.layout.section(section).is_none() {
+            return;
+        }
+        let mut pressed = None;
+        if self.layout.front() != section && self.dialog.is_none() {
+            pressed = ui.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()).flatten());
+            pressed = pressed.filter(|p| area.contains(*p) && ui.ctx().layer_id_at(*p) == Some(ui.layer_id()));
+            if pressed.is_some() {
+                self.layout.focus(section);
+            }
+        }
+        let panel = Frame::new().fill(theme::PANEL);
+        let mut tabs = Vec::new();
+        let mut bar = area.with_max_y(area.top());
+        let builder = egui::UiBuilder::new().id_salt(("section", section)).max_rect(area);
+        ui.scope_builder(builder, |ui| {
+            ui.set_clip_rect(area.intersect(ui.clip_rect()));
+            if !self.layout.is_empty() {
+                let frame = panel.inner_margin(Margin::symmetric(8, 8));
+                let panel = Panel::top("tabs").show_separator_line(false).frame(frame);
+                let shown = panel.show(ui, |ui| tabs = self.tab_bar(ui, section));
+                bar = shown.response.rect;
+            }
+        });
+        if pressed.is_some_and(|p| bar.contains(p)) {
+            // Elsewhere, what is under the pointer takes the keyboard.
+            self.focus_terminal = true;
+        }
+        let below = area.with_min_y(bar.bottom());
+        match self.layout.section(section).and_then(|s| s.shown) {
+            Some(id) => self.pane(ui, id, below),
+            None if self.layout.is_empty() => {
+                let builder = egui::UiBuilder::new().max_rect(below.shrink2(vec2(16.0, 12.0)));
+                ui.scope_builder(builder, |ui| self.nothing_open(ui));
+            }
+            None => {}
+        }
+        self.drop_on(ui, section, bar, &tabs, below);
+    }
+
+    /// Takes a dragged session: among the tabs, or on the side of the section where it is dropped.
+    fn drop_on(&mut self, ui: &egui::Ui, section: u64, bar: egui::Rect, tabs: &[egui::Rect], below: egui::Rect) {
         let ctx = ui.ctx().clone();
         let tab = egui::DragAndDrop::payload::<DraggedTab>(&ctx).map(|tab| tab.0);
         let Some(id) = tab.or(egui::DragAndDrop::payload::<Id>(&ctx).map(|id| *id)) else { return };
-        let Some(pointer) = ctx.pointer_interact_pos().filter(|p| area.contains(*p)) else { return };
-        // Without another session there is nothing to be beside.
-        if self.tabs.iter().all(|t| *t == id) {
+        let Some(pointer) = ctx.pointer_interact_pos() else { return };
+        let (place, mark) = if bar.contains(pointer) {
+            // The first tab after the pointer, reading the rows.
+            let after = |t: &egui::Rect| pointer.y < t.top() || (pointer.y <= t.bottom() && pointer.x < t.center().x);
+            let at = tabs.iter().position(after).unwrap_or(tabs.len());
+            let edge = match (tabs.get(at), tabs.last()) {
+                (Some(next), _) => next.left_top() - vec2(3.0, 0.0),
+                (None, Some(last)) => last.right_top() + vec2(1.0, 0.0),
+                (None, None) => bar.left_top(),
+            };
+            (Place::Tab(at), egui::Rect::from_min_size(edge, vec2(2.0, 34.0)))
+        } else if below.contains(pointer) {
+            let at = (pointer - below.min) / below.size();
+            let center = below.center();
+            let sides = [
+                (at.x, Place::Left, below.with_max_x(center.x)),
+                (1.0 - at.x, Place::Right, below.with_min_x(center.x)),
+                (at.y, Place::Above, below.with_max_y(center.y)),
+                (1.0 - at.y, Place::Below, below.with_min_y(center.y)),
+            ];
+            let nearest = sides.into_iter().min_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+            // In the middle, it joins the other tabs.
+            if nearest.0 < 0.3 { (nearest.1, nearest.2) } else { (Place::Tab(tabs.len()), below) }
+        } else {
+            return;
+        };
+        if !self.layout.can_put(id, section, place) {
             return;
         }
-        let on_right = pointer.x > area.center().x;
-        let half = if on_right { area.with_min_x(area.center().x) } else { area.with_max_x(area.center().x) };
-        let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop-beside"));
-        ctx.layer_painter(layer).rect_filled(half, 0.0, theme::PINK.gamma_multiply(0.15));
+        let color = if bar.contains(pointer) { theme::PINK } else { theme::PINK.gamma_multiply(0.15) };
+        let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop-place"));
+        ctx.layer_painter(layer).rect_filled(mark, 0.0, color);
         if ctx.input(|i| i.pointer.any_released()) {
             egui::DragAndDrop::clear_payload(&ctx);
-            self.show_beside(id, on_right);
+            self.put(id, section, place);
         }
     }
 
+    /// A session, with its field to send lines.
     fn pane(&mut self, ui: &mut egui::Ui, id: Id, area: egui::Rect) {
-        const TITLE: f32 = 28.0;
-        let split = self.split.is_some();
-        if split && self.current != Some(id) && self.dialog.is_none() {
-            let pressed = ui.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()).flatten());
-            let pressed = pressed.filter(|p| area.contains(*p) && ui.ctx().layer_id_at(*p) == Some(ui.layer_id()));
-            if let Some(pointer) = pressed {
-                self.current = Some(id);
-                // Elsewhere, what is under the pointer takes the keyboard.
-                self.focus_terminal = pointer.y < area.top() + TITLE;
-            }
-        }
+        // The same wherever the session is moved.
         let builder = egui::UiBuilder::new().id_salt(("pane", id)).max_rect(area);
         ui.scope_builder(builder, |ui| {
             ui.set_clip_rect(area.intersect(ui.clip_rect()));
-            let panel = Frame::new().fill(theme::PANEL);
-            if split {
-                let frame = panel.inner_margin(Margin::symmetric(12, 0));
-                let title = Panel::top("title").exact_size(TITLE).show_separator_line(false).frame(frame);
-                title.show(ui, |ui| self.pane_title(ui, id));
-            }
             if self.session(id).is_some_and(|s| s.saved.config.line_ending().is_some()) {
                 Panel::bottom("send")
                     .show_separator_line(false)
-                    .frame(panel.inner_margin(Margin { left: 12, right: 12, top: 8, bottom: 2 }))
+                    .frame(Frame::new().fill(theme::PANEL).inner_margin(Margin {
+                        left: 12,
+                        right: 12,
+                        top: 8,
+                        bottom: 2,
+                    }))
                     .show(ui, |ui| self.send_bar(ui, id));
             }
             egui::CentralPanel::default()
                 .frame(Frame::new().fill(theme::BG).inner_margin(Margin::symmetric(16, 12)))
                 .show(ui, |ui| self.content(ui, id));
-        });
-    }
-
-    /// Tells the two sides apart.
-    fn pane_title(&mut self, ui: &mut egui::Ui, id: Id) {
-        let front = self.current == Some(id);
-        let Some(session) = self.session(id) else { return };
-        let (name, status) = (session.saved.name.clone(), session.status());
-        ui.horizontal_centered(|ui| {
-            let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
-            dot(ui.painter(), rect.center(), &status);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().interact_size.y = 24.0;
-                ui.spacing_mut().button_padding.y = 2.0;
-                if ui.add(quiet("×")).on_hover_text("Hide this side. Its tab stays").clicked() {
-                    if let Some(split) = self.split.take() {
-                        self.open(split.other(id));
-                    }
-                }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let color = if front { theme::PINK } else { theme::MUTED };
-                    ui.add(egui::Label::new(RichText::new(name).color(color)).truncate().selectable(false));
-                });
-            });
         });
     }
 
@@ -1649,7 +1626,7 @@ impl App {
     fn content(&mut self, ui: &mut egui::Ui, id: Id) {
         // While a dialog is open the keyboard belongs to it.
         let blocked = self.dialog.is_some();
-        let front = self.current == Some(id);
+        let front = self.current() == Some(id);
         let mut focus = self.focus_terminal && front && !blocked;
         let Some(session) = self.session(id) else { return };
         if let SessionConfig::Modbus(config) = &session.saved.config {
@@ -1688,7 +1665,7 @@ impl App {
 
     /// Asks what the session in front needs to connect, once per attempt.
     fn ask_questions(&mut self) {
-        let Some(session) = self.current.and_then(|id| self.session(id)).filter(|s| !s.asked) else {
+        let Some(session) = self.current().and_then(|id| self.session(id)).filter(|s| !s.asked) else {
             return;
         };
         let Status::Stopped(halt) = session.status() else { return };
@@ -1757,11 +1734,7 @@ impl App {
             .show_separator_line(false)
             .frame(panel.inner_margin(Margin::same(12)))
             .show(ui, |ui| self.sidebar(ui));
-        if !self.tabs.is_empty() {
-            Panel::top("tabs")
-                .show_separator_line(false)
-                .frame(panel.inner_margin(Margin::symmetric(8, 8)))
-                .show(ui, |ui| self.tab_bar(ui));
+        if !self.layout.is_empty() {
             Panel::bottom("status")
                 .show_separator_line(false)
                 .frame(panel.inner_margin(Margin::symmetric(16, 3)))
@@ -1778,7 +1751,7 @@ impl App {
                     ui.label(RichText::new(notice).color(theme::YELLOW));
                 });
         }
-        egui::CentralPanel::default().frame(Frame::new().fill(theme::BG)).show(ui, |ui| self.panes(ui));
+        egui::CentralPanel::default().frame(Frame::new().fill(theme::BG)).show(ui, |ui| self.sections(ui));
         self.show_dialog();
     }
 }
@@ -1787,6 +1760,19 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         self.draw(ui);
     }
+}
+
+/// Entries that split a section to show a session in a new one.
+fn split_menu(ui: &mut egui::Ui, layout: &Sections, id: Id, section: u64) -> Option<Place> {
+    let mut chosen = None;
+    if layout.can_put(id, section, Place::Right) {
+        for (name, place) in [("Split right", Place::Right), ("Split down", Place::Below)] {
+            if ui.button(name).clicked() {
+                chosen = Some(place);
+            }
+        }
+    }
+    chosen
 }
 
 /// Buttons for the control lines of a serial port, which reset many boards.
@@ -1883,6 +1869,10 @@ mod tests {
         }
     }
 
+    fn tabs(app: &App) -> Vec<Id> {
+        app.layout.sections().iter().flat_map(|s| s.tabs.clone()).collect()
+    }
+
     fn app(root: &Path) -> App {
         App::new(&egui::Context::default(), Some(root.to_owned()), Local::isolated(root))
     }
@@ -1896,7 +1886,7 @@ mod tests {
         let mut form = SessionForm::new(group);
         form.fill(saved(name));
         app.submit_session(form);
-        app.current.unwrap()
+        app.current().unwrap()
     }
 
     fn connect_echo(app: &mut App, id: Id) {
@@ -1932,7 +1922,7 @@ mod tests {
         let second = app(&dir.0);
         assert_eq!(names(&second), names(&first));
         assert_eq!(names(&second)[0], ("Test bench".into(), vec!["sensor".into()]));
-        assert!(second.tabs.is_empty());
+        assert!(second.layout.is_empty());
         assert!(second.groups[0].sessions[0].connection.is_none());
     }
 
@@ -1947,7 +1937,7 @@ mod tests {
         assert!(!fs::read_to_string(dir.0.join("collections/Test bench.toml")).unwrap().contains("active"));
 
         let mut second = app(&dir.0);
-        assert!(second.groups[0].active && second.tabs.is_empty());
+        assert!(second.groups[0].active && second.layout.is_empty());
         let status = || Status::Waiting("COM250 not found".into());
         wait("retry", || second.groups[0].sessions[0].status() == status());
         let id = second.groups[0].id;
@@ -2015,7 +2005,7 @@ mod tests {
         connect_echo(&mut app, id);
         app.set_active(bench, true);
         app.close(id);
-        assert!(app.tabs.is_empty());
+        assert!(app.layout.is_empty());
         assert_eq!(app.session(id).unwrap().status(), Status::Connected);
 
         app.set_active(bench, false);
@@ -2091,7 +2081,7 @@ mod tests {
         fs::remove_file(&file).unwrap();
         app.sync_from_disk();
         assert_eq!(app.groups.len(), 1);
-        assert!(app.tabs.is_empty());
+        assert!(app.layout.is_empty());
     }
 
     #[test]
@@ -2144,7 +2134,7 @@ mod tests {
         let mut form = SessionForm::new(drafts);
         form.fill(SavedSession { name: String::new(), config: SessionConfig::Rtt(config.clone()) });
         app.submit_session(form);
-        let id = app.current.unwrap();
+        let id = app.current().unwrap();
         assert_eq!(app.session(id).unwrap().saved.name, config.server);
 
         for round in ["first", "second"] {
@@ -2390,7 +2380,7 @@ mod tests {
         let mut form = SessionForm::new(drafts);
         form.fill(SavedSession { name: "ssh".into(), config: SessionConfig::Ssh(config) });
         h.app.submit_session(form);
-        h.id = h.app.current.unwrap();
+        h.id = h.app.current().unwrap();
 
         let ask = |h: &mut Harness, what: &str, right: fn(&Dialog) -> bool| {
             wait(what, || {
@@ -2537,7 +2527,7 @@ mod tests {
         let mut form = SessionForm::new(drafts);
         form.fill(SavedSession { name: "plc".into(), config: SessionConfig::Modbus(config) });
         h.app.submit_session(form);
-        let id = h.app.current.unwrap();
+        let id = h.app.current().unwrap();
         let read = |h: &mut Harness, what: &str, right: &dyn Fn(&[u16]) -> bool| {
             wait(what, || {
                 h.frame(vec![]);
@@ -2573,7 +2563,7 @@ mod tests {
         let mut form = SessionForm::new(drafts);
         form.fill(SavedSession { name: "plc".into(), config: SessionConfig::Modbus(config.clone()) });
         h.app.submit_session(form);
-        let id = h.app.current.unwrap();
+        let id = h.app.current().unwrap();
         let read = |h: &mut Harness, what: &str, right: &dyn Fn(&[u16]) -> bool| {
             wait(what, || {
                 h.frame(vec![]);
@@ -2689,9 +2679,9 @@ mod tests {
         assert!(h.app.groups[0].active);
         // The session is the last row of the sidebar.
         let row = (100..300).step_by(4).map(|y| egui::pos2(100.0, y as f32)).find(|pos| {
-            h.app.current = None;
+            h.app.layout.close(h.id);
             h.click(*pos);
-            h.app.current.is_some()
+            h.app.current().is_some()
         });
         h.drag(row.expect("the session row can be clicked"), LAB);
         assert_eq!(h.app.groups[0].sessions.len(), 1);
@@ -2699,57 +2689,23 @@ mod tests {
     }
 
     #[test]
-    fn a_single_click_reuses_the_tab_until_it_is_kept() {
-        let dir = TempDir::new();
-        let mut app = app(&dir.0);
-        let lab = collection(&mut app, "Lab");
-        let [a, b, c, d] = ["a", "b", "c", "d"].map(|name| app.add_session(lab, saved(name)));
-        app.apply(Action::Peek(a));
-        app.apply(Action::Peek(b));
-        assert_eq!((app.tabs.clone(), app.current), (vec![b], Some(b)));
-        app.apply(Action::Keep(b));
-        app.apply(Action::Peek(c));
-        app.apply(Action::Peek(d));
-        assert_eq!((app.tabs.clone(), app.preview), (vec![b, d], Some(d)));
-        // Going back to a tab does not change it.
-        app.apply(Action::Peek(b));
-        assert_eq!((app.tabs.clone(), app.preview), (vec![b, d], Some(d)));
-        // A connected session is never replaced.
-        app.connect(d);
-        app.apply(Action::Peek(a));
-        assert_eq!(app.tabs, [b, d, a]);
-        app.close(a);
-        assert_eq!((app.preview, app.current), (None, Some(d)));
-    }
-
-    #[test]
-    fn two_sessions_can_be_side_by_side() {
+    fn a_connected_session_keeps_its_tab() {
         let dir = TempDir::new();
         let mut app = app(&dir.0);
         let lab = collection(&mut app, "Lab");
         let [a, b, c] = ["a", "b", "c"].map(|name| app.add_session(lab, saved(name)));
-        let sides = |app: &App| app.split.map(|s| (s.left, s.right));
-        app.show_beside(a, true);
-        assert_eq!((sides(&app), app.tabs.clone()), (None, vec![a]));
-        app.show_beside(b, true);
-        assert_eq!((sides(&app), app.current), (Some((a, b)), Some(b)));
-        // Another session takes the side in front, and one that is shown only gets in front.
-        app.peek(c);
-        assert_eq!((sides(&app), app.current), (Some((a, c)), Some(c)));
-        app.open(a);
-        assert_eq!((sides(&app), app.current), (Some((a, c)), Some(a)));
-        // What the other side shows is not replaced by a single click.
-        app.peek(b);
-        assert_eq!(sides(&app), Some((b, c)));
-        app.show_beside(c, false);
-        assert_eq!(sides(&app), Some((c, b)));
-        app.close(c);
-        assert_eq!((sides(&app), app.current), (None, Some(b)));
-        assert!(!app.tabs.contains(&c));
+        app.apply(Action::Peek(a));
+        app.connect(a);
+        app.apply(Action::Peek(b));
+        app.apply(Action::Peek(c));
+        assert_eq!(tabs(&app), [a, c]);
+        app.apply(Action::Keep(c));
+        app.apply(Action::Peek(b));
+        assert_eq!(tabs(&app), [a, c, b]);
     }
 
     #[test]
-    fn a_session_dropped_on_a_side_is_shown_there() {
+    fn dropped_sessions_split_the_space() {
         let mut h = Harness::new();
         let drafts = h.app.drafts();
         let first = h.id;
@@ -2758,22 +2714,31 @@ mod tests {
         // The new one is the last row of the sidebar.
         let row = (100..400).rev().step_by(4).map(|y| egui::pos2(100.0, y as f32)).find(|pos| {
             h.click(*pos);
-            h.app.current == Some(second)
+            h.app.current() == Some(second)
         });
-        h.app.open(first);
-        h.drag(row.unwrap(), egui::pos2(900.0, 300.0));
-        let split = h.app.split.unwrap();
-        assert_eq!((split.left, split.right, h.app.current), (first, second, Some(second)));
+        let row = row.unwrap();
+        let all = |h: &Harness| h.app.layout.sections().iter().map(|s| s.tabs.clone()).collect::<Vec<_>>();
+        h.app.close(second);
+        h.drag(row, egui::pos2(950.0, 300.0));
+        assert_eq!((all(&h), h.app.current()), (vec![vec![first], vec![second]], Some(second)));
         h.frame(vec![]);
-        // The side that is clicked gets the keyboard.
+        // The section that is clicked gets the keyboard.
         h.click(egui::pos2(400.0, 300.0));
-        assert_eq!(h.app.current, Some(first));
+        assert_eq!(h.app.current(), Some(first));
         h.text("typed");
         h.wait_screen("echo", |s| s.contains("typed"));
         // The bar between the two moves.
-        h.drag(egui::pos2(635.0, 300.0), egui::pos2(700.0, 300.0));
-        assert!((h.app.split.unwrap().ratio - 0.59).abs() < 0.01, "{:?}", h.app.split);
-        // Bytes take the place of the text on one side only.
+        let width = |h: &mut Harness| h.app.session(first).unwrap().terminal.lock().unwrap().size().0;
+        let before = width(&mut h);
+        h.drag(egui::pos2(635.0, 300.0), egui::pos2(750.0, 300.0));
+        assert!(width(&mut h) > before + 10);
+        // A tab dropped in the middle of another section joins its tabs, and its own section goes away.
+        h.drag(egui::pos2(810.0, 25.0), egui::pos2(500.0, 300.0));
+        assert_eq!(all(&h), [[first, second]]);
+        h.frame(vec![]);
+        // And from the tabs it can go below.
+        h.drag(egui::pos2(310.0, 25.0), egui::pos2(600.0, 480.0));
+        assert_eq!((all(&h), h.app.current()), (vec![vec![second], vec![first]], Some(first)));
         h.app.session(first).unwrap().hex = true;
         h.frame(vec![]);
         h.frame(vec![]);

@@ -143,7 +143,13 @@ Which collections are on Auto is stored in `%APPDATA%\piggyterm\settings.toml`, 
 
 A click on a session opens it in a tab with its name in italics, which the next session you click replaces. A double click, on the session or on the tab, keeps the tab. Connecting keeps it too, so a connected session is never replaced.
 
-To see two sessions **side by side**, drag a tab, or a session of the sidebar, to the left or right half of the window. **Show beside** in the right click menu does the same. The bar at the bottom belongs to the side you clicked last, whose name is pink. The × of a side hides it, and its tab stays.
+The space can be split in **sections**, each one with its own tabs. Drag a tab, or a session of the sidebar:
+
+- to a side of a section, to open it in a new section there: left, right, above or below;
+- to the middle of a section, to add it to its tabs;
+- along the tabs, to change their order.
+
+**Split right** and **Split down**, in the right click menu, do the same without dragging. Drag the bar between two sections to resize them. A section goes away with its last tab. The bar at the bottom, and the sessions you open, belong to the section you clicked last, whose tab has a pink line.
 
 **Duplicate**, in the right click menu of a session, starts a new one with the same settings.
 
@@ -231,7 +237,7 @@ Logs are in `%APPDATA%\piggyterm\logs\<collection>`, with one file per session a
 | Ctrl+Shift+W | Close tab, and disconnect unless its collection is on Auto |
 | Ctrl+F | Find in the output, except in SSH sessions |
 | Ctrl+Shift+F | Find in the output, in all sessions |
-| Ctrl+Tab | Next tab |
+| Ctrl+Tab | Next tab of the section |
 | Ctrl+Plus / Minus / 0 | Larger, smaller or normal text in the terminals |
 | Ctrl+C | Copy the selection, or interrupt when nothing is selected |
 | Ctrl+V | Paste |
