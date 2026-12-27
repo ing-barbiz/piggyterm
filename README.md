@@ -23,7 +23,7 @@ Get the file for your system from the [latest release](https://github.com/ing-ba
 
 - **Windows** (64-bit): run `piggyterm.exe`. The program is not signed, so Windows may show a warning the first time: choose **More info > Run anyway**.
 - **macOS** (Apple Silicon): move `piggyterm.app` to Applications and open it. macOS refuses it the first time, because it is not signed by a registered developer: go to **System Settings > Privacy & Security** and choose **Open Anyway**.
-- **Linux** (64-bit x86, from the times of Ubuntu 22.04 and Debian 12 or later): run `./piggyterm`. This version is new and has not been tried with real devices. Serial ports and probes need the steps below.
+- **Linux** (64-bit x86, from the times of Ubuntu 22.04 and Debian 12 or later): run `./piggyterm`. Serial ports and probes need the steps below.
 
 This page gives the folders and shortcuts of Windows. On macOS, `%APPDATA%\piggyterm` is `~/Library/Application Support/piggyterm`, passwords are kept in the Keychain, and serial ports have names such as `/dev/cu.usbserial-1`. On Linux, the folder is `~/.config/piggyterm`, the shortcuts are the same as on Windows, and passwords are kept in the keyring of the desktop, such as GNOME Keyring or KWallet.
 
