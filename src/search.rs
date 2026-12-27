@@ -45,7 +45,7 @@ fn compile(text: &str, is_regex: bool) -> Result<Option<Regex>, regex::Error> {
     RegexBuilder::new(&pattern).case_insensitive(!has_capital).build().map(Some)
 }
 
-fn wraps<T>(term: &Term<T>, line: Line) -> bool {
+pub fn wraps<T>(term: &Term<T>, line: Line) -> bool {
     term.grid()[line][term.last_column()].flags.contains(Flags::WRAPLINE)
 }
 

@@ -23,6 +23,9 @@ pub struct Settings {
     /// Sessions logged to a file, as `collection/session`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub log: Vec<String>,
+    /// Sessions that show when each line came.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub times: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]

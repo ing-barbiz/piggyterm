@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::connection::{Port, RETRY_LOCAL, RETRY_REMOTE, Retry};
 use crate::modbus::{self, ModbusConfig};
-use crate::rtt::RttConfig;
+use crate::rtt::{self, RttConfig};
 use crate::serial::SerialConfig;
 use crate::ssh::{self, Local, SshConfig};
 
@@ -48,6 +48,18 @@ pub enum SessionConfig {
 pub struct SavedSession {
     pub name: String,
     pub config: SessionConfig,
+}
+
+enum Hardware<'a> {
+    Port(&'a str),
+    JLink,
+    Probe(&'a str),
+}
+
+/// macOS has two names for each port.
+fn port_name(port: &str) -> &str {
+    let port = port.trim();
+    ["/dev/cu.", "/dev/tty."].iter().find_map(|prefix| port.strip_prefix(prefix)).unwrap_or(port)
 }
 
 impl SessionConfig {
@@ -105,6 +117,32 @@ impl SessionConfig {
         }
     }
 
+    /// What only one session at a time can use. Sessions over the network have none.
+    fn hardware(&self) -> Option<Hardware<'_>> {
+        match self {
+            Self::Serial(c) => Some(Hardware::Port(&c.port)),
+            Self::Modbus(c) if c.link == modbus::Link::Rtu => Some(Hardware::Port(&c.serial.port)),
+            Self::Rtt(c) if c.link == rtt::Link::JLink => Some(Hardware::JLink),
+            Self::Rtt(c) if c.link == rtt::Link::Probe => Some(Hardware::Probe(&c.probe)),
+            Self::Ssh(_) | Self::Modbus(_) | Self::Rtt(_) => None,
+        }
+    }
+
+    /// Whether the two cannot be connected together.
+    pub fn conflicts(&self, other: &Self) -> bool {
+        match (self.hardware(), other.hardware()) {
+            (Some(Hardware::Port(a)), Some(Hardware::Port(b))) => port_name(a).eq_ignore_ascii_case(port_name(b)),
+            // Its library handles one connection, whatever the probe.
+            (Some(Hardware::JLink), Some(Hardware::JLink)) => true,
+            // Without a serial number, it can be any probe.
+            (Some(Hardware::Probe(a)), Some(Hardware::Probe(b))) => {
+                let (a, b) = (a.trim(), b.trim());
+                a.is_empty() || b.is_empty() || a.eq_ignore_ascii_case(b)
+            }
+            _ => false,
+        }
+    }
+
     pub fn retry(&self) -> Retry {
         match self {
             Self::Ssh(_) => RETRY_REMOTE,
@@ -121,5 +159,36 @@ impl SessionConfig {
             Self::Rtt(c) => c.open(),
             Self::Modbus(c) => c.open(table),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_same_hardware_conflicts() {
+        let serial = |port: &str| SessionConfig::Serial(SerialConfig { port: port.into(), ..Default::default() });
+        let modbus = |link, port: &str| {
+            let serial = SerialConfig { port: port.into(), ..Default::default() };
+            SessionConfig::Modbus(ModbusConfig { link, serial, ..Default::default() })
+        };
+        let rtt = |link, probe: &str| SessionConfig::Rtt(RttConfig { link, probe: probe.into(), ..Default::default() });
+        let ssh = || SessionConfig::Ssh(Default::default());
+        let conflicts = |a: SessionConfig, b: SessionConfig| {
+            assert_eq!(a.conflicts(&b), b.conflicts(&a));
+            a.conflicts(&b)
+        };
+        assert!(conflicts(serial("COM3"), serial("com3 ")));
+        assert!(!conflicts(serial("COM3"), serial("COM4")));
+        assert!(conflicts(serial("/dev/cu.usb1"), serial("/dev/tty.usb1")));
+        assert!(conflicts(serial("COM3"), modbus(modbus::Link::Rtu, "COM3")));
+        assert!(!conflicts(serial("COM3"), modbus(modbus::Link::Tcp, "COM3")));
+        assert!(conflicts(rtt(rtt::Link::JLink, "1"), rtt(rtt::Link::JLink, "2")));
+        assert!(!conflicts(rtt(rtt::Link::Probe, "1"), rtt(rtt::Link::Probe, "2")));
+        assert!(conflicts(rtt(rtt::Link::Probe, "1"), rtt(rtt::Link::Probe, "")));
+        assert!(!conflicts(rtt(rtt::Link::JLink, ""), rtt(rtt::Link::Probe, "")));
+        assert!(!conflicts(rtt(rtt::Link::Tcp, ""), rtt(rtt::Link::Tcp, "")));
+        assert!(!conflicts(ssh(), ssh()));
     }
 }

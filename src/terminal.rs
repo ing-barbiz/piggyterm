@@ -1,10 +1,11 @@
 //! Terminal emulation and the widget that draws it.
 
+use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Column, Point, Side};
+use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, Term, TermMode, viewport_to_point};
@@ -12,12 +13,13 @@ use alacritty_terminal::vte::ansi::{CursorShape, Processor};
 use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 
 use crate::log::Log;
-use crate::platform::COPY_INTERRUPTS;
+use crate::platform::{COPY_INTERRUPTS, local_time};
 use crate::search::Search;
+use crate::times::{self, Times};
 use crate::{keys, theme};
 
 const FONT: FontId = FontId::monospace(14.0);
-const HISTORY: usize = 20_000;
+pub const HISTORY: usize = 20_000;
 /// The history grows a little more before it is cut, so that every row that leaves it is counted.
 const SLACK: usize = 6_000;
 const CUT_AFTER: usize = 1_000;
@@ -69,6 +71,10 @@ pub struct Terminal {
     version: u64,
     /// How many rows left the history.
     dropped: i64,
+    /// How many rows have output, on the screen or above it. A full-screen program hides them, and this stays.
+    held: usize,
+    times: Times,
+    pub show_times: bool,
 }
 
 impl Terminal {
@@ -88,12 +94,20 @@ impl Terminal {
             search: Search::default(),
             version: 0,
             dropped: 0,
+            held: 0,
+            times: Times::default(),
+            show_times: false,
         }
     }
 
     /// Columns and lines.
     pub fn size(&self) -> (usize, usize) {
         (self.size.columns, self.size.lines)
+    }
+
+    /// How many rows of output are kept, up to `HISTORY`. It does not depend on the height of the window.
+    pub fn held(&self) -> usize {
+        self.held.min(HISTORY)
     }
 
     pub fn set_reply_channel(&mut self, tx: Sender<Vec<u8>>) {
@@ -109,8 +123,9 @@ impl Terminal {
         if let Some(log) = &mut self.log {
             log.feed(bytes);
         }
-        for bytes in bytes.chunks(FEED) {
-            self.advance(bytes);
+        let now = local_time().1.into();
+        for bytes in bytes.chunks(FEED).flat_map(times::split_at_erasures) {
+            self.advance(bytes, &now);
         }
         for reply in self.replies.try_iter() {
             if let Some(tx) = &self.reply_to {
@@ -119,7 +134,7 @@ impl Terminal {
         }
     }
 
-    fn advance(&mut self, bytes: &[u8]) {
+    fn advance(&mut self, bytes: &[u8], now: &Arc<str>) {
         let history =
             |term: &Term<Replies>| (!term.mode().contains(TermMode::ALT_SCREEN)).then(|| term.grid().history_size());
         let before = history(&self.term);
@@ -140,13 +155,26 @@ impl Terminal {
         if after < before {
             // The program cleared it.
             self.dropped += (before - after) as i64;
-        } else if after > HISTORY + CUT_AFTER {
+            self.times.forget(before - after);
+        }
+        self.times.stamp(&self.term, before.min(after), now);
+        if after > HISTORY + CUT_AFTER {
             self.dropped += (after - HISTORY) as i64;
+            self.times.forget(after - HISTORY);
             let grid = self.term.grid_mut();
             grid.update_history(HISTORY);
             grid.update_history(HISTORY + SLACK);
             let top = self.term.topmost_line();
             self.term.selection = self.term.selection.take().filter(|s| !s.intersects_range(..top));
+        }
+        self.count_held();
+    }
+
+    fn count_held(&mut self) {
+        if !self.term.mode().contains(TermMode::ALT_SCREEN) {
+            let grid = self.term.grid();
+            let shown = (0..self.size.lines).rev().find(|row| !grid[Line(*row as i32)].is_clear());
+            self.held = grid.history_size() + shown.map_or(0, |row| row + 1);
         }
     }
 
@@ -154,14 +182,21 @@ impl Terminal {
         if size == self.size {
             return;
         }
-        let same_rows = size.columns == self.size.columns || self.term.mode().contains(TermMode::ALT_SCREEN);
+        let full_screen = self.term.mode().contains(TermMode::ALT_SCREEN);
+        let same_width = size.columns == self.size.columns;
+        if full_screen && !same_width {
+            // The rows under the program change out of sight.
+            self.times.clear();
+        }
         self.size = size;
         self.version += 1;
-        if same_rows {
+        if same_width || full_screen {
             self.term.resize(size);
         } else {
-            self.search.keep_chosen(&mut self.term, self.dropped, |term| term.resize(size));
+            let times = &mut self.times;
+            self.search.keep_chosen(&mut self.term, self.dropped, |term| times.keep(term, |term| term.resize(size)));
         }
+        self.count_held();
     }
 
     #[cfg(test)]
@@ -199,7 +234,6 @@ impl Terminal {
     /// The visible text.
     #[cfg(test)]
     pub fn text(&self) -> String {
-        use alacritty_terminal::index::Line;
         let end = Point::new(Line(self.size.lines as i32 - 1), Column(self.size.columns - 1));
         self.term.bounds_to_string(Point::new(Line(0), Column(0)), end)
     }
@@ -216,10 +250,16 @@ impl Terminal {
         self.search.update(&self.term, self.dropped, self.version, ui.ctx());
         self.search.show_list(ui, &mut self.term, self.dropped);
         let area = ui.available_size();
-        let size = Size { columns: ((area.x / cell.x) as usize).max(2), lines: ((area.y / cell.y) as usize).max(1) };
+        let gutter = if self.show_times { (times::COLUMNS + 2) as f32 * cell.x } else { 0.0 };
+        let size = Size {
+            columns: (((area.x - gutter) / cell.x) as usize).max(2),
+            lines: ((area.y / cell.y) as usize).max(1),
+        };
         self.resize(size);
 
         let (rect, response) = ui.allocate_exact_size(area, Sense::click_and_drag());
+        let painter = ui.painter_at(rect);
+        let rect = rect.with_min_x(rect.left() + gutter);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Terminal, true, "Terminal"));
         if response.has_focus() {
             *take_focus = false;
@@ -248,6 +288,9 @@ impl Terminal {
         if !out.is_empty() {
             self.term.selection = None;
             self.term.scroll_display(Scroll::Bottom);
+        }
+        if self.show_times && !self.term.mode().contains(TermMode::ALT_SCREEN) {
+            self.paint_times(&painter, rect.min - vec2(gutter, 0.0), cell);
         }
         self.paint(ui.painter_at(rect), rect.min, cell, response.has_focus());
         *take_focus |= self.search.show(ui, rect, &mut self.term, self.dropped);
@@ -355,6 +398,16 @@ impl Terminal {
                     }
                 }
                 _ => {}
+            }
+        }
+    }
+
+    fn paint_times(&self, painter: &egui::Painter, origin: Pos2, cell: egui::Vec2) {
+        let first = Line(-(self.term.grid().display_offset() as i32));
+        for row in 0..self.size.lines {
+            if let Some(time) = self.times.of(&self.term, first + row) {
+                let position = origin + vec2(0.0, row as f32 * cell.y);
+                painter.text(position, Align2::LEFT_TOP, time, FONT, theme::MUTED);
             }
         }
     }
@@ -520,5 +573,117 @@ mod tests {
         let mut terminal = Terminal::new(false);
         terminal.feed(b"one\ntwo");
         assert!(terminal.text().starts_with("one\n   two"));
+    }
+
+    #[test]
+    fn held_rows_are_counted_up_to_the_limit() {
+        let mut terminal = Terminal::new(true);
+        terminal.feed(b"one\ntwo\n");
+        assert_eq!(terminal.held(), 2);
+        terminal.feed("x\n".repeat(10_000).as_bytes());
+        let held = terminal.held();
+        assert_eq!(held, 10_002);
+        // A full-screen program hides the history, and does not empty it.
+        terminal.feed(b"\x1b[?1049h");
+        assert_eq!(terminal.held(), held);
+        terminal.feed(b"\x1b[?1049l");
+        assert_eq!(terminal.held(), held);
+        for _ in 0..3 {
+            terminal.feed("x\n".repeat(10_000).as_bytes());
+        }
+        assert_eq!(terminal.held(), HISTORY);
+        // Only the rows on the screen are left.
+        terminal.feed(b"\x1b[3J");
+        assert_eq!(terminal.held(), 23);
+    }
+
+    /// The visible lines with a time, and their first word.
+    fn timed(terminal: &Terminal) -> Vec<(String, String)> {
+        let text = terminal.text();
+        let first = |i: usize| text.lines().nth(i).unwrap_or_default().split(' ').next().unwrap().to_owned();
+        // Rows and lines of text are the same here, as nothing wraps.
+        let time = |i: usize| Some((terminal.times.of(&terminal.term, Line(i as i32))?.to_owned(), first(i)));
+        (0..terminal.size.lines).filter_map(time).collect()
+    }
+
+    fn feed_at(terminal: &mut Terminal, time: &str, bytes: &[u8]) {
+        for bytes in times::split_at_erasures(bytes) {
+            terminal.advance(bytes, &time.into());
+        }
+    }
+
+    fn pairs(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs.iter().map(|(time, text)| (time.to_string(), text.to_string())).collect()
+    }
+
+    #[test]
+    fn lines_keep_the_time_of_their_first_character() {
+        let mut terminal = Terminal::new(true);
+        feed_at(&mut terminal, "1", b"boot\n\ntem");
+        feed_at(&mut terminal, "2", b"p\nok");
+        assert_eq!(timed(&terminal), pairs(&[("1", "boot"), ("1", "temp"), ("2", "ok")]));
+        // Text in place of erased text is new.
+        feed_at(&mut terminal, "3", b"\r\x1b[2Kdone");
+        assert_eq!(timed(&terminal), pairs(&[("1", "boot"), ("1", "temp"), ("3", "done")]));
+        feed_at(&mut terminal, "4", b"\x1b[H\x1b[Jmenu\n");
+        assert_eq!(timed(&terminal), pairs(&[("4", "menu")]));
+        feed_at(&mut terminal, "5", b"\x1bcreset\n");
+        assert_eq!(timed(&terminal), pairs(&[("5", "reset")]));
+    }
+
+    #[test]
+    fn times_follow_their_lines() {
+        let mut terminal = Terminal::new(true);
+        let check = |terminal: &mut Terminal, what: &str| {
+            let mut seen = 0;
+            // The start of the oldest line may be lost.
+            let first = terminal.term.topmost_line().0 + i32::from(["narrow", "cleared"].contains(&what));
+            for row in first..terminal.size.lines as i32 {
+                let Some(time) = terminal.times.of(&terminal.term, Line(row)) else { continue };
+                let end = Point::new(Line(row), Column(9));
+                let text = terminal.term.bounds_to_string(Point::new(Line(row), Column(0)), end);
+                assert_eq!(text.split(' ').next(), Some(time), "{what}, row {row}");
+                seen += 1;
+            }
+            seen
+        };
+        // Each line starts with its time, and is long enough to wrap in a narrow window.
+        let line = |i: usize| format!("{i} {}\n", "word ".repeat(12));
+        for i in 0..300 {
+            feed_at(&mut terminal, &i.to_string(), line(i).as_bytes());
+        }
+        assert_eq!(check(&mut terminal, "start"), 300);
+        for (columns, lines) in [(30, 24), (30, 60), (120, 10), (17, 40), (80, 24)] {
+            terminal.resize(Size { columns, lines });
+            assert_eq!(check(&mut terminal, &format!("{columns}x{lines}")), 300);
+        }
+        for i in 300..23_000 {
+            feed_at(&mut terminal, &i.to_string(), line(i).as_bytes());
+        }
+        assert!(check(&mut terminal, "cut") > HISTORY);
+        // So narrow that the history cannot hold all the lines.
+        terminal.resize(Size { columns: 20, lines: 24 });
+        assert!(check(&mut terminal, "narrow") > 5_000);
+        feed_at(&mut terminal, "late", b"\x1b[3J");
+        assert!(check(&mut terminal, "cleared") > 0);
+        // What is left of a line whose start was cleared keeps its time.
+        let time = |row| terminal.times.of(&terminal.term, Line(row)).map(str::to_owned);
+        let oldest: usize = time(0).unwrap().parse().unwrap();
+        let next: usize = (1..24).find_map(time).unwrap().parse().unwrap();
+        assert!(oldest == next || oldest + 1 == next, "{oldest} {next}");
+    }
+
+    #[test]
+    fn held_rows_do_not_depend_on_the_window() {
+        let mut terminal = Terminal::new(true);
+        assert_eq!(terminal.held(), 0);
+        terminal.feed("x\n".repeat(40).as_bytes());
+        for lines in [24, 60, 10, 24] {
+            terminal.resize(Size { columns: 80, lines });
+            assert_eq!(terminal.held(), 40, "{lines} lines");
+        }
+        terminal.resize(Size { columns: 80, lines: 60 });
+        terminal.feed(b"y\n");
+        assert_eq!(terminal.held(), 41);
     }
 }

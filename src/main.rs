@@ -16,6 +16,7 @@ mod storage;
 mod tcp;
 mod terminal;
 mod theme;
+mod times;
 mod widgets;
 
 use eframe::egui;

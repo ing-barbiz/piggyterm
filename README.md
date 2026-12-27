@@ -42,7 +42,15 @@ On macOS, `cargo run --release` is enough, and `sh tools/macos-app.sh` makes the
 
 ## Collections
 
-A collection is a group of sessions. While its switch is on **Auto**, piggyterm keeps trying to connect all of them, also after a restart. New sessions go to **Drafts** unless you pick a collection; drag them to move them.
+A collection is a group of sessions. New sessions go to **Drafts** unless you pick a collection; drag them to move them.
+
+The switch of a collection connects all its sessions when it goes on **Auto**, and disconnects them all when it goes off. On Auto they also connect when piggyterm starts, and stay connected in the background when you close their tab.
+
+Some sessions cannot be connected together: those on the same serial port, those on the same probe, and all those over J-Link. For these:
+
+- **Connect** always wins: it disconnects the session that has the port.
+- **Disconnect** leaves the port free, also for other programs, until you connect a session again.
+- Auto never takes a port from another session. When several want the same one, the first in the list gets it.
 
 Each collection is one TOML file in `%APPDATA%\piggyterm\collections`. **Show folder** opens it. Right click it and choose **Change folder** to keep them elsewhere, such as in a Git repository. Changes made outside the app are picked up when its window gets the focus.
 
@@ -147,7 +155,7 @@ A Modbus session is a client. It reads one block of registers at regular interva
 
 ## Find
 
-**Find**, at the bottom right or with Ctrl+F, searches everything the terminal still holds, up to 20,000 lines back. In a Modbus session it searches the traffic. In SSH sessions Ctrl+F goes to the remote program, so use Ctrl+Shift+F.
+**Find**, at the bottom right or with Ctrl+F, searches everything the terminal still holds, up to about 20,000 rows back. The small bar next to it shows how full that history is; when it is full, new output replaces the oldest rows. In a Modbus session it searches the traffic. In SSH sessions Ctrl+F goes to the remote program, so use Ctrl+Shift+F.
 
 - Enter goes to older matches, Shift+Enter to newer ones, and Escape closes the search. The match stays selected, ready to be copied.
 - **.\*** turns on regular expressions, such as `^\[E\].*sensor \d+` or `failed$`.
@@ -162,6 +170,10 @@ A Modbus session is a client. It reads one block of registers at regular interva
 ### Virtual terminals
 
 Firmware that uses `SEGGER_RTT_SetTerminal` or `SEGGER_RTT_TerminalOut` splits one channel into up to 16 terminals. They are shown together, and text that is not from terminal 0 starts with its label, such as `[1]`.
+
+## Time of each line
+
+**Time**, at the bottom right, shows beside each line when its first character came, on the clock of this PC. It is off until you turn it on, for one session at a time, and SSH sessions do not have it. Lines that came before you turned it on have their time too. The times are not part of the text, so copying and searching work as before. The choice is stored in `settings.toml`, not in the shared files.
 
 ## Logs
 

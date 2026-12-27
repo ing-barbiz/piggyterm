@@ -16,7 +16,7 @@ use crate::platform::{self, SHORTCUT, SHORTCUT_NAME};
 use crate::session::{LINE_ENDINGS, LineEnding, SavedSession, SessionConfig};
 use crate::ssh::{Local, config_file};
 use crate::storage::{self, Settings};
-use crate::terminal::Terminal;
+use crate::terminal::{HISTORY, Terminal};
 use crate::theme;
 use crate::widgets::{arrow, choice, dot, logo, primary, quiet, switch};
 
@@ -38,6 +38,8 @@ struct Session {
     secret: Option<String>,
     /// Whether to save what it receives to a file.
     log: bool,
+    /// Whether to show when each line came. Not used by SSH sessions.
+    times: bool,
     /// Whether the user has seen the question that stopped the connection.
     asked: bool,
     /// Used by Modbus sessions only.
@@ -63,6 +65,11 @@ impl Session {
         let table = self.modbus.restart(&modbus_config(&config));
         let open = move || config.open(&local, secret.as_deref(), &table);
         self.connection = Some(Connection::start(self.terminal.clone(), open, retry, move || ctx.request_repaint()));
+    }
+
+    /// Whether it uses its hardware, or takes it as soon as it is there.
+    fn is_live(&self) -> bool {
+        matches!(self.status(), Status::Connected | Status::Waiting(_))
     }
 
     fn status(&self) -> Status {
@@ -288,7 +295,7 @@ impl App {
                     }
                 });
             }
-            Some("send" | "log" | "modbus" | "find") => {
+            Some("send" | "log" | "modbus" | "find" | "history" | "times") => {
                 // A target that answers with what it receives.
                 let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
                 let server = listener.local_addr().unwrap().to_string();
@@ -305,6 +312,7 @@ impl App {
                 );
                 let ctx = self.ctx.clone();
                 self.session(id).unwrap().log = mode == Some("log");
+                self.session(id).unwrap().times = mode == Some("times");
                 self.update_logs();
                 self.session(id).unwrap().connect(&ctx);
                 self.open(id);
@@ -318,6 +326,10 @@ impl App {
                 self.open(plc);
                 if mode != Some("modbus") {
                     self.open(id);
+                }
+                if mode == Some("history") {
+                    let mut terminal = self.session(id).unwrap().terminal.lock().unwrap();
+                    terminal.feed(DEMO_BOOT.repeat(13_000 / DEMO_BOOT.lines().count()).as_bytes());
                 }
                 if mode == Some("find") {
                     self.find();
@@ -445,6 +457,7 @@ impl App {
         group.error = None;
         group.on_disk = text;
         // Unchanged sessions keep their connection and their output.
+        let mut added = Vec::new();
         let mut old = std::mem::take(&mut group.sessions);
         let active = group.active;
         let name = group.name.clone();
@@ -454,16 +467,19 @@ impl App {
                 Some(i) => old.remove(i),
                 None => {
                     let mut session = self.build_session(saved);
-                    session.log = self.settings.log.contains(&format!("{name}/{}", session.saved.name));
+                    let path = format!("{name}/{}", session.saved.name);
+                    session.log = self.settings.log.contains(&path);
+                    session.times = self.settings.times.contains(&path);
                     set_log(&session, &self.log_dir, &name);
-                    if active {
-                        session.connect(&self.ctx);
-                    }
+                    added.push(session.id);
                     session
                 }
             });
         }
         self.group(id).unwrap().sessions = sessions;
+        if active {
+            added.into_iter().for_each(|id| self.connect_if_free(id));
+        }
         true
     }
 
@@ -517,6 +533,7 @@ impl App {
             local: self.local.clone(),
             secret: None,
             log: false,
+            times: false,
             asked: false,
         }
     }
@@ -531,7 +548,6 @@ impl App {
 
     fn submit_session(&mut self, form: SessionForm) {
         let saved = form.session();
-        let ctx = self.ctx.clone();
         match form.edit {
             None => {
                 if !self.can_edit(form.group) {
@@ -539,7 +555,7 @@ impl App {
                 }
                 let id = self.add_session(form.group, saved);
                 self.save(form.group);
-                self.session(id).unwrap().connect(&ctx);
+                self.connect(id);
                 self.open(id);
             }
             Some(id) => {
@@ -557,7 +573,7 @@ impl App {
                 session.terminal.lock().unwrap().set_lf_is_newline(saved.config.lf_is_newline());
                 session.saved = saved;
                 if reconnect {
-                    session.connect(&ctx);
+                    self.connect(id);
                 }
                 self.save(group);
                 self.move_session(id, form.group);
@@ -573,7 +589,6 @@ impl App {
         if from == to || !self.can_edit(from) || !self.can_edit(to) {
             return;
         }
-        let ctx = self.ctx.clone();
         let source = self.group(from).unwrap();
         let index = source.sessions.iter().position(|s| s.id == id).unwrap();
         let session = source.sessions.remove(index);
@@ -587,26 +602,48 @@ impl App {
         }
         self.save(from);
         let active = self.group(to).unwrap().active;
-        let session = self.session(id).unwrap();
-        if active && session.connection.is_none() {
+        if active && self.session(id).unwrap().connection.is_none() {
+            self.connect_if_free(id);
+        }
+    }
+
+    /// Connects every session, or disconnects them all. The workers then retry on their own, and a
+    /// session disconnected by hand stays so until it is connected again.
+    fn set_active(&mut self, id: Id, active: bool) {
+        let Some(group) = self.group(id) else { return };
+        group.active = active;
+        if active {
+            let idle = group.sessions.iter().filter(|s| !s.is_live()).map(|s| s.id).collect::<Vec<_>>();
+            idle.into_iter().for_each(|id| self.connect_if_free(id));
+        } else {
+            group.sessions.iter_mut().for_each(|s| s.connection = None);
+        }
+        self.save_active();
+    }
+
+    /// The sessions that have the hardware another one needs.
+    fn rivals(&self, id: Id) -> Vec<&Session> {
+        let sessions = || self.groups.iter().flat_map(|g| &g.sessions);
+        let Some(session) = sessions().find(|s| s.id == id) else { return Vec::new() };
+        sessions().filter(|s| s.id != id && s.is_live() && s.saved.config.conflicts(&session.saved.config)).collect()
+    }
+
+    /// Connects what the user asked for, in place of the sessions that have its hardware.
+    fn connect(&mut self, id: Id) {
+        for rival in self.rivals(id).iter().map(|s| s.id).collect::<Vec<_>>() {
+            self.session(rival).unwrap().connection = None;
+        }
+        let ctx = self.ctx.clone();
+        if let Some(session) = self.session(id) {
             session.connect(&ctx);
         }
     }
 
-    /// Activation connects every session. The workers then retry on their own, and a session
-    /// disconnected by hand stays so until it is connected again.
-    fn set_active(&mut self, id: Id, active: bool) {
-        let ctx = self.ctx.clone();
-        let Some(group) = self.group(id) else { return };
-        group.active = active;
-        for session in &mut group.sessions {
-            match (active, session.status()) {
-                (true, Status::Disconnected | Status::Stopped(_)) => session.connect(&ctx),
-                (false, Status::Waiting(_)) => session.connection = None,
-                _ => {}
-            }
+    /// Connects on behalf of Auto, which never takes the hardware from another session.
+    fn connect_if_free(&mut self, id: Id) {
+        if self.rivals(id).is_empty() {
+            self.connect(id);
         }
-        self.save_active();
     }
 
     fn save_active(&mut self) {
@@ -617,17 +654,23 @@ impl App {
         }
     }
 
-    /// Follows the names of sessions and collections, and reports logs that cannot be written.
+    /// Follows the names of sessions and collections in the settings, and reports logs that cannot be written.
     fn update_logs(&mut self) {
-        let mut names = Vec::new();
+        let (mut names, mut times) = (Vec::new(), Vec::new());
         for group in &self.groups {
             // The sessions of an unreadable file are not known now.
             let unknown = |name: &&String| name.split_once('/').is_some_and(|(g, _)| g == group.name);
             if group.error.is_some() && group.sessions.is_empty() {
                 names.extend(self.settings.log.iter().filter(unknown).cloned());
+                times.extend(self.settings.times.iter().filter(unknown).cloned());
             }
             for session in &group.sessions {
                 set_log(session, &self.log_dir, &group.name);
+                let shows_times = session.times && !matches!(session.saved.config, SessionConfig::Ssh(_));
+                session.terminal.lock().unwrap().show_times = shows_times;
+                if shows_times {
+                    times.push(format!("{}/{}", group.name, session.saved.name));
+                }
                 if session.log {
                     names.push(format!("{}/{}", group.name, session.saved.name));
                     let error = session.terminal.lock().unwrap().log.as_mut().and_then(Log::take_error);
@@ -635,8 +678,8 @@ impl App {
                 }
             }
         }
-        if names != self.settings.log {
-            self.settings.log = names;
+        if names != self.settings.log || times != self.settings.times {
+            (self.settings.log, self.settings.times) = (names, times);
             self.save_settings();
         }
     }
@@ -1075,29 +1118,32 @@ impl App {
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
-        let ctx = self.ctx.clone();
-        let Some(session) = self.current.and_then(|id| self.session(id)) else {
-            return;
-        };
+        let Some(current) = self.current else { return };
+        let rival = self.rivals(current).first().map(|s| s.saved.name.clone());
+        let Some(session) = self.session(current) else { return };
         let status = session.status();
         let mut toggled = false;
+        let mut connect = false;
         let mut show_log = None;
         let mut find = false;
         ui.horizontal(|ui| {
             let (label, color) = match &status {
                 Status::Connected => ("Connected".to_owned(), theme::TEXT),
-                Status::Disconnected => ("Not connected".to_owned(), theme::MUTED),
+                Status::Disconnected => {
+                    let label = rival.map_or("Not connected".to_owned(), |name| format!("Port used by {name}"));
+                    (label, theme::MUTED)
+                }
                 Status::Waiting(reason) => (format!("Waiting: {reason}"), theme::YELLOW),
                 Status::Stopped(halt) => (halt.message.clone(), theme::YELLOW),
             };
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let connected = matches!(status, Status::Connected | Status::Waiting(_));
+                let connected = session.is_live();
                 let text = if connected { "Disconnect" } else { "Connect" };
                 if ui.add(Button::new(text).fill(Color32::TRANSPARENT)).clicked() {
                     if connected {
                         session.connection = None;
                     } else {
-                        session.connect(&ctx);
+                        connect = true;
                     }
                     toggled = true;
                 }
@@ -1113,7 +1159,16 @@ impl App {
                         }
                     });
                 });
+                if !matches!(session.saved.config, SessionConfig::Ssh(_)) {
+                    let color = if session.times { theme::PINK } else { theme::MUTED };
+                    let button = Button::new(RichText::new("Time").color(color)).fill(Color32::TRANSPARENT);
+                    if ui.add(button).on_hover_text("Show when each line came, on the clock of this PC").clicked() {
+                        session.times = !session.times;
+                        toggled = true;
+                    }
+                }
                 find = ui.add(quiet("Find")).on_hover_text(format!("Search the output ({SHORTCUT_NAME}F)")).clicked();
+                history_bar(ui, session.terminal.lock().unwrap().held());
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.label(RichText::new(session.saved.config.summary()).color(theme::MUTED));
                     // Long reasons are cut, and shown whole under the pointer.
@@ -1122,6 +1177,9 @@ impl App {
             });
         });
         self.focus_terminal |= toggled;
+        if connect {
+            self.connect(current);
+        }
         if find {
             self.find();
         }
@@ -1249,10 +1307,9 @@ impl App {
 
     /// Connects after an answer. Without a new secret, the one in use stays.
     fn reconnect(&mut self, id: Id, secret: Option<String>) {
-        let ctx = self.ctx.clone();
         if let Some(session) = self.session(id) {
             session.secret = secret.or(session.secret.take());
-            session.connect(&ctx);
+            self.connect(id);
         }
     }
 
@@ -1366,6 +1423,34 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         self.draw(ui);
     }
+}
+
+/// How full the history of a terminal is.
+fn history_bar(ui: &mut egui::Ui, held: usize) {
+    const BAR: egui::Vec2 = egui::vec2(40.0, 4.0);
+    const GAP: f32 = 6.0;
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let text = |text: String| ui.painter().layout_no_wrap(text, font.clone(), theme::MUTED);
+    // Always as wide as the longest text, so that nothing moves while it grows.
+    let widest = text("100%".to_owned()).size();
+    let text = text(format!("{}%", held * 100 / HISTORY));
+    let size = egui::vec2(BAR.x + GAP + widest.x, widest.y);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let track = egui::Rect::from_min_size(egui::pos2(rect.left(), rect.center().y - BAR.y / 2.0), BAR);
+    ui.painter().rect_filled(track, 2.0, theme::BORDER);
+    if held > 0 {
+        // Never narrower than its round ends.
+        let width = (BAR.x * held as f32 / HISTORY as f32).max(BAR.y);
+        let filled = egui::Rect::from_min_size(track.min, egui::vec2(width, BAR.y));
+        ui.painter().rect_filled(filled, 2.0, theme::MUTED);
+    }
+    ui.painter().galley(egui::pos2(track.right() + GAP, rect.top()), text, theme::MUTED);
+    response.on_hover_ui(|ui| {
+        ui.label(format!("History: {held} of {HISTORY} rows"));
+        if held == HISTORY {
+            ui.label("New output replaces the oldest rows");
+        }
+    });
 }
 
 #[cfg(test)]
@@ -1487,15 +1572,53 @@ mod tests {
     }
 
     #[test]
-    fn turning_off_keeps_connected_sessions() {
+    fn turning_off_disconnects_all_sessions() {
         let dir = TempDir::new();
         let mut app = app(&dir.0);
         let bench = collection(&mut app, "Test bench");
         let id = create(&mut app, bench, "sensor");
         connect_echo(&mut app, id);
         app.set_active(bench, true);
-        app.set_active(bench, false);
         assert_eq!(app.session(id).unwrap().status(), Status::Connected);
+        app.set_active(bench, false);
+        assert_eq!(app.session(id).unwrap().status(), Status::Disconnected);
+    }
+
+    #[test]
+    fn one_session_at_a_time_has_the_port() {
+        let dir = TempDir::new();
+        let mut first = app(&dir.0);
+        let bench = collection(&mut first, "Test bench");
+        // All on the same port.
+        let ids = ["a", "b", "c"].map(|name| create(&mut first, bench, name));
+        let live = |app: &App| -> Vec<String> {
+            let sessions = app.groups.iter().flat_map(|g| &g.sessions);
+            sessions.filter(|s| s.is_live()).map(|s| s.saved.name.clone()).collect()
+        };
+        // The last one created was the last one asked for.
+        assert_eq!(live(&first), ["c"]);
+        // Auto does not take the port from it.
+        first.set_active(bench, true);
+        assert_eq!(live(&first), ["c"]);
+        // The user does.
+        first.connect(ids[1]);
+        assert_eq!(live(&first), ["b"]);
+        assert_eq!(first.rivals(ids[0])[0].saved.name, "b");
+        // A port freed by hand stays free.
+        first.session(ids[1]).unwrap().connection = None;
+        first.sync_from_disk();
+        first.update_logs();
+        assert!(live(&first).is_empty() && first.rivals(ids[0]).is_empty());
+        first.set_active(bench, false);
+        first.set_active(bench, true);
+        assert_eq!(live(&first), ["a"]);
+        first.set_active(bench, false);
+        assert!(live(&first).is_empty());
+
+        // After a restart too, the first one of the list has it.
+        first.set_active(bench, true);
+        drop(first);
+        assert_eq!(live(&app(&dir.0)), ["a"]);
     }
 
     #[test]
@@ -1807,6 +1930,30 @@ mod tests {
         feed(&mut second, id, "after\n");
         assert_eq!(crate::log::tests::read(&Target::new(&logs, "Bench", "uart")), ["two", "three"]);
         assert!(app(&dir.0).settings.log.is_empty());
+    }
+
+    #[test]
+    fn times_follow_the_session_and_survive_a_restart() {
+        let dir = TempDir::new();
+        let mut first = app(&dir.0);
+        let lab = collection(&mut first, "Lab");
+        let id = create(&mut first, lab, "uart");
+        first.session(id).unwrap().times = true;
+        first.update_logs();
+        first.submit_collection(Some(lab), "Bench".into());
+        first.update_logs();
+        drop(first);
+
+        let mut second = app(&dir.0);
+        second.update_logs();
+        let id = second.groups[0].sessions[0].id;
+        let shown = |app: &mut App| app.session(id).unwrap().terminal.lock().unwrap().show_times;
+        assert!(shown(&mut second));
+        // SSH sessions never show them.
+        second.session(id).unwrap().saved.config = SessionConfig::Ssh(Default::default());
+        second.update_logs();
+        assert!(!shown(&mut second));
+        assert!(second.settings.times.is_empty());
     }
 
     #[test]
