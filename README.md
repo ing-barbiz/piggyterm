@@ -11,6 +11,8 @@ A sleek dark terminal for SSH, serial, RTT and Modbus sessions on Windows, macOS
   <a href="#build"><img alt="Platform: Windows, macOS, Linux" src="https://img.shields.io/badge/platform-Windows_%7C_macOS_%7C_Linux-0078D4?style=flat-square"></a>
   <a href="#collections"><img alt="Sessions: SSH, serial, RTT, Modbus" src="https://img.shields.io/badge/sessions-SSH_%7C_serial_%7C_RTT_%7C_Modbus-0E8A8A?style=flat-square"></a>
 
+  <img src="assets/screenshot-sections.png" width="800" alt="piggyterm with a terminal and a Modbus device side by side">
+
   <img src="assets/screenshot.png" width="800" alt="piggyterm connected to a target over RTT">
 
   <img src="assets/screenshot-modbus.png" width="800" alt="piggyterm reading the registers of a Modbus device">

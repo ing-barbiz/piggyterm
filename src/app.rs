@@ -181,7 +181,7 @@ enum Action {
 }
 
 impl App {
-    /// Handles `--demo`, optionally followed by `dialog`, `rtt`, `target`, `collection`, `send`, `modbus` or `waiting`, in debug builds.
+    /// Handles `--demo`, optionally followed by `dialog`, `rtt`, `target`, `collection`, `send`, `modbus`, `sections` or `waiting`, in debug builds.
     pub fn from_args(ctx: &egui::Context) -> Self {
         if cfg!(debug_assertions) {
             let mut args = std::env::args().skip_while(|a| a != "--demo");
@@ -343,7 +343,7 @@ impl App {
                     }
                 });
             }
-            Some("send" | "lines" | "log" | "modbus" | "find" | "history" | "times" | "hex" | "split") => {
+            Some("send" | "lines" | "log" | "modbus" | "find" | "history" | "times" | "hex" | "split" | "sections") => {
                 // A target that answers with what it receives.
                 let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
                 let server = listener.local_addr().unwrap().to_string();
@@ -380,6 +380,11 @@ impl App {
                 }
                 if mode == Some("lines") {
                     self.put(self.groups[0].sessions[0].id, self.layout.front(), Place::Left);
+                }
+                if mode == Some("sections") {
+                    // The first picture of the README.
+                    self.put(plc, self.layout.front(), Place::Right);
+                    self.open(id);
                 }
                 if mode == Some("split") {
                     self.put(plc, self.layout.front(), Place::Right);
