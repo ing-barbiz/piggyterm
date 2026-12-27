@@ -137,6 +137,24 @@ word_order = "high_first"   # high_first, low_first
 
 Which collections are on Auto is stored in `%APPDATA%\piggyterm\settings.toml`, not in the shared files.
 
+## Finding a serial port
+
+The name of a port can change, for example on another PC. **Find by**, in the session, chooses how to find it again, for serial and Modbus RTU sessions:
+
+- **Port name:** the name, such as `COM7`, whatever device has it.
+- **This device:** the USB device with the same serial number. Some cheap adapters have none, and then this choice is missing.
+- **This model:** any USB device of the same model, for collections shared by people who each have their own. When several are connected, piggyterm does not guess and asks to leave only one.
+
+Pick the port from the list, and piggyterm reads the rest from the device. In the file it looks like this:
+
+```toml
+port = "COM17"              # the name when it was chosen
+find_by = "device"          # name, device, model
+usb = "0483:3754"           # vendor and product
+usb_serial = "002F00343137" # for device
+usb_interface = 1           # for devices with several ports
+```
+
 ## SSH
 
 - **Hosts** from `~/.ssh/config` are listed beside the Host field. Picking one copies its settings into the session. Hosts behind a jump host are not supported.

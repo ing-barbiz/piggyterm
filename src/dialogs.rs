@@ -12,6 +12,7 @@ use crate::ssh::config_file::Host;
 use crate::ssh::{self, Auth, SshConfig};
 use crate::storage;
 use crate::theme;
+use crate::usb::{FindBy, UsbId};
 use crate::widgets::{arrow, choice, number, primary};
 
 pub type Id = u64;
@@ -116,16 +117,19 @@ impl SessionForm {
             SessionConfig::Rtt(config) => (self.kind, self.rtt) = (Kind::Rtt, config),
             SessionConfig::Modbus(config) => (self.kind, self.modbus) = (Kind::Modbus, config),
         }
+        // Shows the name that the device has now.
+        for serial in [&mut self.serial, &mut self.modbus.serial] {
+            if let Some(name) = serial.usb.as_ref().and_then(|_| serial.find(&self.ports).ok()) {
+                serial.port = name;
+            }
+        }
     }
 
     /// The session to save, without the spaces around what was typed.
     pub fn session(&self) -> SavedSession {
         let config = match self.kind {
             Kind::Ssh => SessionConfig::Ssh(self.ssh_config()),
-            Kind::Serial => {
-                let port = self.serial.port.trim().to_owned();
-                SessionConfig::Serial(SerialConfig { port, ..self.serial.clone() })
-            }
+            Kind::Serial => SessionConfig::Serial(self.serial.to_save()),
             Kind::Rtt => {
                 let mut c = self.rtt.clone();
                 for text in [&mut c.probe, &mut c.target, &mut c.ranges, &mut c.address, &mut c.server] {
@@ -136,7 +140,7 @@ impl SessionForm {
             Kind::Modbus => {
                 let mut c = self.modbus.clone();
                 c.server = c.server.trim().to_owned();
-                c.serial.port = c.serial.port.trim().to_owned();
+                c.serial = c.serial.to_save();
                 SessionConfig::Modbus(c)
             }
         };
@@ -161,8 +165,7 @@ impl SessionForm {
     fn check(&self) -> Result<(), String> {
         match self.kind {
             Kind::Ssh => self.ssh_config().check(),
-            Kind::Serial if self.serial.port.trim().is_empty() => Err("Enter the port".into()),
-            Kind::Serial => Ok(()),
+            Kind::Serial => self.serial.check(),
             Kind::Rtt => self.rtt.check(),
             Kind::Modbus => self.modbus.check(),
         }
@@ -416,6 +419,7 @@ fn ssh_fields(ui: &mut egui::Ui, form: &mut SessionForm) {
 
 fn port_field(ui: &mut egui::Ui, config: &mut SerialConfig, ports: &mut Vec<serial::PortInfo>) {
     field(ui, "Port", |ui| {
+        let before = config.port.clone();
         let opened = text_or_list(ui, &mut config.port, platform::SERIAL_PORT_HINT, "Available ports", |ui, text| {
             if ports.is_empty() {
                 ui.label(RichText::new("No ports found").color(theme::MUTED));
@@ -429,7 +433,42 @@ fn port_field(ui: &mut egui::Ui, config: &mut SerialConfig, ports: &mut Vec<seri
         if opened {
             *ports = serial::available_ports();
         }
+        if config.port != before {
+            // Another port was chosen, so it is another device.
+            config.usb = None;
+        }
     });
+}
+
+/// How to find the port again. Only offers what the chosen port has.
+fn find_by_field(ui: &mut egui::Ui, config: &mut SerialConfig, ports: &[serial::PortInfo]) {
+    let listed = || ports.iter().find(|p| p.name.eq_ignore_ascii_case(config.port.trim()));
+    // A saved model has no serial number, and the device here may have one.
+    let usb = config.usb.clone().filter(|usb| usb.serial.is_some());
+    let usb = usb.or_else(|| listed()?.usb.clone()).or(config.usb.take());
+    let mut options = vec![(FindBy::Name, "Port name".to_owned())];
+    if usb.as_ref().is_some_and(|usb| usb.serial.is_some()) {
+        options.push((FindBy::Device, "This device".into()));
+    }
+    if usb.is_some() {
+        options.push((FindBy::Model, "This model".into()));
+    }
+    if !options.iter().any(|(by, _)| *by == config.find_by) {
+        config.find_by = FindBy::Name;
+    }
+    field(ui, "Find by", |ui| {
+        let row = ui.scope(|ui| choice(ui, "find-by", &mut config.find_by, &options)).response;
+        let hint = match (config.find_by, &usb) {
+            (FindBy::Device, Some(UsbId { serial: Some(serial), .. })) => {
+                format!("The USB device {serial}, whatever its port name")
+            }
+            (FindBy::Model, Some(usb)) => format!("Any USB device {usb}, when only one is connected"),
+            (_, Some(_)) => "This name, whatever device has it".into(),
+            (_, None) => "Only USB devices can be found in other ways".into(),
+        };
+        row.on_hover_text(hint);
+    });
+    config.usb = usb.filter(|_| config.find_by != FindBy::Name);
 }
 
 fn parity_field(ui: &mut egui::Ui, config: &mut SerialConfig) {
@@ -456,12 +495,14 @@ fn modbus_fields(ui: &mut egui::Ui, config: &mut ModbusConfig, ports: &mut Vec<s
     } else {
         port_field(ui, &mut config.serial, ports);
         ui.end_row();
+        find_by_field(ui, &mut config.serial, ports);
         field(ui, "Baud rate", |ui| {
             number(ui, "modbus-baud", &mut config.serial.baud_rate, &modbus::BAUD_RATES, "");
         });
-        parity_field(ui, &mut config.serial);
         ui.end_row();
+        parity_field(ui, &mut config.serial);
         stop_bits_field(ui, &mut config.serial);
+        ui.end_row();
     }
     field(ui, "Wait for answers", |ui| {
         number(ui, "modbus-timeout", &mut config.timeout_ms, &modbus::TIMEOUTS, " ms");
@@ -471,16 +512,18 @@ fn modbus_fields(ui: &mut egui::Ui, config: &mut ModbusConfig, ports: &mut Vec<s
 
 fn serial_fields(ui: &mut egui::Ui, config: &mut SerialConfig, ports: &mut Vec<serial::PortInfo>) {
     port_field(ui, config, ports);
+    find_by_field(ui, config, ports);
+    ui.end_row();
     field(ui, "Baud rate", |ui| {
         number(ui, "baud", &mut config.baud_rate, &serial::BAUD_RATES, "");
     });
-    ui.end_row();
     field(ui, "Data bits", |ui| {
         choice(ui, "data", &mut config.data_bits, &[(DataBits::Eight, "8".into()), (DataBits::Seven, "7".into())]);
     });
-    parity_field(ui, config);
     ui.end_row();
+    parity_field(ui, config);
     stop_bits_field(ui, config);
+    ui.end_row();
     field(ui, "Flow control", |ui| {
         choice(ui, "flow", &mut config.flow_control, &serial::FLOW_CONTROLS.map(|(v, n)| (v, n.into())));
     });

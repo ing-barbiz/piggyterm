@@ -14,7 +14,7 @@ regex = "1"
 rfd = { version = "0.15", default-features = false }
 russh = { version = "0.67.1", default-features = false, features = ["cipher-aes-ctr", "cipher-aes-gcm", "flate2", "hash-sha1", "kex-dh", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-encryption", "key-rsa", "ring"] }
 serde = { version = "1", features = ["derive"] }
-serialport = { version = "4.10", default-features = false }
+serialport = { version = "4.10", default-features = false, features = ["usbportinfo-interface"] }
 tokio = { version = "1.55.0", default-features = false, features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
 toml = "0.9"
 

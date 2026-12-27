@@ -17,6 +17,7 @@ mod tcp;
 mod terminal;
 mod theme;
 mod times;
+mod usb;
 mod widgets;
 
 use eframe::egui;

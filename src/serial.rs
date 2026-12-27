@@ -1,12 +1,14 @@
 //! Serial port settings.
 
 use std::io;
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serialport::{DataBits, FlowControl, Parity, StopBits};
 
 use crate::connection::Port;
 use crate::session::LineEnding;
+use crate::usb::{FindBy, UsbId};
 
 pub const BAUD_RATES: [u32; 10] = [9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600, 1000000, 2000000];
 pub const PARITIES: [(Parity, &str); 3] = [(Parity::None, "None"), (Parity::Even, "Even"), (Parity::Odd, "Odd")];
@@ -15,7 +17,11 @@ pub const FLOW_CONTROLS: [(FlowControl, &str); 3] =
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SerialConfig {
+    /// The name when it was chosen, which can change if it is found by its USB device.
     pub port: String,
+    pub find_by: FindBy,
+    /// Set unless it is found by its name.
+    pub usb: Option<UsbId>,
     pub baud_rate: u32,
     pub data_bits: DataBits,
     pub parity: Parity,
@@ -30,6 +36,8 @@ impl Default for SerialConfig {
     fn default() -> Self {
         Self {
             port: String::new(),
+            find_by: FindBy::Name,
+            usb: None,
             baud_rate: 115200,
             data_bits: DataBits::Eight,
             parity: Parity::None,
@@ -50,32 +58,95 @@ impl SerialConfig {
             Parity::Odd => 'O',
         };
         let (data, stop) = (u8::from(self.data_bits), u8::from(self.stop_bits));
-        format!("{} · {} {data}{parity}{stop}", self.port, self.baud_rate)
+        let port = match &self.usb {
+            Some(UsbId { serial: Some(serial), .. }) if self.find_by == FindBy::Device => format!("USB {serial}"),
+            Some(usb) => format!("USB {usb}"),
+            None => self.port.clone(),
+        };
+        format!("{port} · {} {data}{parity}{stop}", self.baud_rate)
+    }
+
+    /// Without what the way to find the port does not use.
+    pub fn to_save(&self) -> Self {
+        let mut usb = self.usb.clone().filter(|_| self.find_by != FindBy::Name);
+        if let Some(usb) = usb.as_mut().filter(|_| self.find_by == FindBy::Model) {
+            usb.serial = None;
+        }
+        Self { port: self.port.trim().to_owned(), usb, ..self.clone() }
+    }
+
+    /// The name that the port has now, among some ports.
+    pub fn find(&self, ports: &[PortInfo]) -> Result<String, String> {
+        self.usb.as_ref().map_or(Ok(self.port.clone()), |usb| usb.find(self.find_by, ports))
+    }
+
+    /// Whether the two use the same port.
+    pub fn conflicts(&self, other: &Self) -> bool {
+        let same = |a: &str, b: &str| short_name(a).eq_ignore_ascii_case(short_name(b));
+        if self.usb.is_none() && other.usb.is_none() {
+            return same(&self.port, &other.port);
+        }
+        let ports = recent_ports();
+        match (self.find(&ports), other.find(&ports), &self.usb, &other.usb) {
+            (Ok(a), Ok(b), ..) => same(&a, &b),
+            (_, _, Some(a), Some(b)) => a.may_be(self.find_by, b, other.find_by),
+            _ => false,
+        }
+    }
+
+    pub fn check(&self) -> Result<(), String> {
+        match (self.find_by, &self.usb) {
+            _ if self.port.trim().is_empty() => Err("Enter the port".into()),
+            (FindBy::Name, _) => Ok(()),
+            (_, None) => Err("The USB device is missing".into()),
+            (FindBy::Device, Some(usb)) if usb.serial.is_none() => Err("The USB serial number is missing".into()),
+            _ => Ok(()),
+        }
     }
 
     pub fn open(&self) -> io::Result<Box<dyn Port>> {
-        let port = serialport::new(&self.port, self.baud_rate)
+        let name = if self.usb.is_some() { self.find(&available_ports()) } else { Ok(self.port.clone()) };
+        let name = name.map_err(io::Error::other)?;
+        let port = serialport::new(&name, self.baud_rate)
             .data_bits(self.data_bits)
             .parity(self.parity)
             .stop_bits(self.stop_bits)
             .flow_control(self.flow_control)
             .timeout(Duration::from_millis(10))
             .open()
-            .map_err(|e| io::Error::other(self.explain(&e)))?;
+            .map_err(|e| io::Error::other(explain(&name, &e)))?;
         Ok(Box::new(port))
     }
+}
 
-    fn explain(&self, error: &serialport::Error) -> String {
-        let listed = available_ports().iter().any(|p| p.name.eq_ignore_ascii_case(&self.port));
-        if listed { format!("Cannot open {}: {error}", self.port) } else { format!("{} not found", self.port) }
-    }
+fn explain(name: &str, error: &serialport::Error) -> String {
+    let listed = available_ports().iter().any(|p| p.name.eq_ignore_ascii_case(name));
+    if listed { format!("Cannot open {name}: {error}") } else { format!("{name} not found") }
+}
+
+/// macOS has two names for each port.
+fn short_name(port: &str) -> &str {
+    let port = port.trim();
+    ["/dev/cu.", "/dev/tty."].iter().find_map(|prefix| port.strip_prefix(prefix)).unwrap_or(port)
 }
 
 impl Port for Box<dyn serialport::SerialPort> {}
 
+#[derive(Clone)]
 pub struct PortInfo {
     pub name: String,
     pub description: String,
+    pub usb: Option<UsbId>,
+}
+
+/// The ports, listed again only after a while, for what is drawn all the time.
+fn recent_ports() -> Vec<PortInfo> {
+    static RECENT: Mutex<Option<(Instant, Vec<PortInfo>)>> = Mutex::new(None);
+    let mut recent = RECENT.lock().unwrap();
+    match &*recent {
+        Some((time, ports)) if time.elapsed() < Duration::from_secs(2) => ports.clone(),
+        _ => recent.insert((Instant::now(), available_ports())).1.clone(),
+    }
 }
 
 pub fn available_ports() -> Vec<PortInfo> {
@@ -85,6 +156,10 @@ pub fn available_ports() -> Vec<PortInfo> {
         // macOS lists every port twice, and these wait for a carrier signal.
         .filter(|p| !p.port_name.starts_with("/dev/tty."))
         .map(|p| PortInfo {
+            usb: match &p.port_type {
+                serialport::SerialPortType::UsbPort(usb) => Some(UsbId::new(usb)),
+                _ => None,
+            },
             description: match p.port_type {
                 serialport::SerialPortType::UsbPort(usb) => usb.product.unwrap_or_default(),
                 serialport::SerialPortType::BluetoothPort => "Bluetooth".into(),
@@ -106,6 +181,52 @@ mod tests {
     fn summary_is_compact() {
         let config = SerialConfig { port: "COM7".into(), ..Default::default() };
         assert_eq!(config.summary(), "COM7 · 115200 8N1");
+    }
+
+    #[test]
+    fn usb_devices_conflict_when_they_may_be_the_same() {
+        let usb = |find_by, serial: &str| SerialConfig {
+            port: "COM250".into(),
+            find_by,
+            // Not a real vendor, so it is never connected.
+            usb: Some(UsbId { vendor: 0, product: 1, serial: Some(serial.into()), interface: None }),
+            ..Default::default()
+        };
+        let device = |serial| usb(FindBy::Device, serial);
+        assert!(device("A").conflicts(&device("A")));
+        assert!(!device("A").conflicts(&device("B")));
+        assert!(device("A").conflicts(&usb(FindBy::Model, "B")));
+        assert_eq!(device("A").summary(), "USB A · 115200 8N1");
+        assert_eq!(usb(FindBy::Model, "A").summary(), "USB 0000:0001 · 115200 8N1");
+        assert_eq!(device("A").open().err().unwrap().to_string(), "USB device A not found");
+    }
+
+    /// Finds what is plugged in, without opening it.
+    #[test]
+    fn connected_devices_are_found_after_their_name_changed() {
+        let ports = available_ports();
+        for port in &ports {
+            let Some(usb) = port.usb.clone().filter(|usb| usb.serial.is_some()) else { continue };
+            println!("{} {usb} {:?}", port.name, usb.interface);
+            let port_before = "COM250".to_owned();
+            let config =
+                SerialConfig { port: port_before, find_by: FindBy::Device, usb: Some(usb), ..Default::default() };
+            assert_eq!(config.find(&ports).as_ref(), Ok(&port.name));
+            let by_name = SerialConfig { port: port.name.clone(), ..Default::default() };
+            assert!(config.conflicts(&by_name) && by_name.conflicts(&config));
+        }
+    }
+
+    #[test]
+    fn only_what_is_used_is_saved() {
+        let usb = UsbId { vendor: 1, product: 2, serial: Some("A".into()), interface: None };
+        let saved = |find_by| {
+            let config = SerialConfig { port: " COM7 ".into(), find_by, usb: Some(usb.clone()), ..Default::default() };
+            config.to_save()
+        };
+        assert_eq!(saved(FindBy::Name), SerialConfig { port: "COM7".into(), ..Default::default() });
+        assert_eq!(saved(FindBy::Device).usb, Some(usb.clone()));
+        assert_eq!(saved(FindBy::Model).usb, Some(UsbId { serial: None, ..usb.clone() }));
     }
 
     #[test]

@@ -51,15 +51,9 @@ pub struct SavedSession {
 }
 
 enum Hardware<'a> {
-    Port(&'a str),
+    Port(&'a SerialConfig),
     JLink,
     Probe(&'a str),
-}
-
-/// macOS has two names for each port.
-fn port_name(port: &str) -> &str {
-    let port = port.trim();
-    ["/dev/cu.", "/dev/tty."].iter().find_map(|prefix| port.strip_prefix(prefix)).unwrap_or(port)
 }
 
 impl SessionConfig {
@@ -120,8 +114,8 @@ impl SessionConfig {
     /// What only one session at a time can use. Sessions over the network have none.
     fn hardware(&self) -> Option<Hardware<'_>> {
         match self {
-            Self::Serial(c) => Some(Hardware::Port(&c.port)),
-            Self::Modbus(c) if c.link == modbus::Link::Rtu => Some(Hardware::Port(&c.serial.port)),
+            Self::Serial(c) => Some(Hardware::Port(c)),
+            Self::Modbus(c) if c.link == modbus::Link::Rtu => Some(Hardware::Port(&c.serial)),
             Self::Rtt(c) if c.link == rtt::Link::JLink => Some(Hardware::JLink),
             Self::Rtt(c) if c.link == rtt::Link::Probe => Some(Hardware::Probe(&c.probe)),
             Self::Ssh(_) | Self::Modbus(_) | Self::Rtt(_) => None,
@@ -131,7 +125,7 @@ impl SessionConfig {
     /// Whether the two cannot be connected together.
     pub fn conflicts(&self, other: &Self) -> bool {
         match (self.hardware(), other.hardware()) {
-            (Some(Hardware::Port(a)), Some(Hardware::Port(b))) => port_name(a).eq_ignore_ascii_case(port_name(b)),
+            (Some(Hardware::Port(a)), Some(Hardware::Port(b))) => a.conflicts(b),
             // Its library handles one connection, whatever the probe.
             (Some(Hardware::JLink), Some(Hardware::JLink)) => true,
             // Without a serial number, it can be any probe.

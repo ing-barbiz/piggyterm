@@ -12,6 +12,7 @@ use crate::rtt::{Interface, Link, RttConfig, Search};
 use crate::serial::SerialConfig;
 use crate::session::{LineEnding, SavedSession, SessionConfig};
 use crate::ssh::{Auth, SshConfig};
+use crate::usb::{FindBy, UsbId};
 
 /// Settings of this PC. They stay out of the collection files, which may be shared.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -70,6 +71,8 @@ impl TryFrom<FileSsh> for SavedSession {
 struct FileSerial {
     name: String,
     port: String,
+    #[serde(flatten)]
+    device: FileDevice,
     #[serde(default = "default_baud_rate")]
     baud_rate: u32,
     #[serde(default = "default_data_bits")]
@@ -84,6 +87,41 @@ struct FileSerial {
     lf_is_newline: bool,
     #[serde(default = "default_serial_ending")]
     line_ending: LineEnding,
+}
+
+/// How to find a serial port that is not found by its name.
+#[derive(Default, Serialize, Deserialize)]
+struct FileDevice {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    find_by: Option<FindBy>,
+    /// Vendor and product.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    usb: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    usb_serial: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    usb_interface: Option<u8>,
+}
+
+impl FileDevice {
+    fn new(c: &SerialConfig) -> Self {
+        let Some(usb) = c.usb.as_ref().filter(|_| c.find_by != FindBy::Name) else { return Self::default() };
+        Self {
+            find_by: Some(c.find_by),
+            usb: Some(usb.to_string()),
+            // Not needed for a model, and different for everyone who shares the file.
+            usb_serial: usb.serial.clone().filter(|_| c.find_by == FindBy::Device),
+            usb_interface: usb.interface,
+        }
+    }
+
+    fn read(self) -> Result<(FindBy, Option<UsbId>), String> {
+        let find_by = self.find_by.unwrap_or_default();
+        let Some(text) = self.usb.filter(|_| find_by != FindBy::Name) else { return Ok((find_by, None)) };
+        let (vendor, product) =
+            UsbId::parse_model(&text).ok_or_else(|| format!("{text} is not a USB device, such as 0483:3754"))?;
+        Ok((find_by, Some(UsbId { vendor, product, serial: self.usb_serial, interface: self.usb_interface })))
+    }
 }
 
 /// Only the fields that the kind of connection uses are written.
@@ -170,6 +208,8 @@ struct FileModbus {
     server: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     port: Option<String>,
+    #[serde(flatten)]
+    device: FileDevice,
     #[serde(skip_serializing_if = "Option::is_none")]
     baud_rate: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -194,6 +234,7 @@ impl FileModbus {
             connection: c.link,
             server: (!rtu).then(|| c.server.clone()),
             port: rtu.then(|| c.serial.port.clone()),
+            device: if rtu { FileDevice::new(&c.serial) } else { FileDevice::default() },
             baud_rate: rtu.then_some(c.serial.baud_rate),
             parity: rtu.then(|| c.serial.parity.into()),
             stop_bits: rtu.then(|| c.serial.stop_bits.into()),
@@ -215,11 +256,14 @@ impl TryFrom<FileModbus> for SavedSession {
     fn try_from(s: FileModbus) -> Result<Self, String> {
         let default = ModbusConfig::default();
         let stop_bits = s.stop_bits.unwrap_or(default_stop_bits());
+        let (find_by, usb) = s.device.read().map_err(|e| format!("{}: {e}", s.name))?;
         let config = ModbusConfig {
             link: s.connection,
             server: s.server.unwrap_or_default(),
             serial: SerialConfig {
                 port: s.port.unwrap_or_default(),
+                find_by,
+                usb,
                 baud_rate: s.baud_rate.unwrap_or(default.serial.baud_rate),
                 parity: s.parity.unwrap_or_default().into(),
                 stop_bits: StopBits::try_from(stop_bits)
@@ -319,6 +363,7 @@ impl From<&SavedSession> for FileSession {
         Self::Serial(FileSerial {
             name: session.name.clone(),
             port: c.port.clone(),
+            device: FileDevice::new(c),
             baud_rate: c.baud_rate,
             data_bits: c.data_bits.into(),
             parity: c.parity.into(),
@@ -345,7 +390,10 @@ impl TryFrom<FileSession> for SavedSession {
             FileSession::Modbus(s) => return s.try_into(),
         };
         let bits = |what: &str, value: u8| format!("{}: {value} is not a valid number of {what}", s.name);
+        let (find_by, usb) = s.device.read().map_err(|e| format!("{}: {e}", s.name))?;
         let config = SerialConfig {
+            find_by,
+            usb,
             baud_rate: s.baud_rate,
             data_bits: DataBits::try_from(s.data_bits).map_err(|_| bits("data bits", s.data_bits))?,
             parity: s.parity.into(),
@@ -359,6 +407,9 @@ impl TryFrom<FileSession> for SavedSession {
             line_ending: s.line_ending,
             port: s.port,
         };
+        if config.find_by != FindBy::Name {
+            config.check().map_err(|e| format!("{}: {e}", s.name))?;
+        }
         Ok(Self { name: s.name, config: SessionConfig::Serial(config) })
     }
 }
@@ -462,6 +513,8 @@ pub mod tests {
             name: "modem \"A\" è".into(),
             config: SessionConfig::Serial(SerialConfig {
                 port: "COM12".into(),
+                find_by: FindBy::Name,
+                usb: None,
                 baud_rate: 9600,
                 data_bits: DataBits::Seven,
                 parity: serialport::Parity::Even,
@@ -527,6 +580,35 @@ pub mod tests {
     }
 
     #[test]
+    fn usb_devices_survive_a_round_trip() {
+        let usb = |serial: Option<&str>| {
+            Some(UsbId { vendor: 0x0483, product: 0x3754, serial: serial.map(Into::into), interface: Some(1) })
+        };
+        let by_device = SerialConfig {
+            port: "COM17".into(),
+            find_by: FindBy::Device,
+            usb: usb(Some("0012AB")),
+            ..Default::default()
+        };
+        let by_model = SerialConfig { find_by: FindBy::Model, usb: usb(None), ..by_device.clone() };
+        let rtu = |serial: &SerialConfig| ModbusConfig {
+            link: modbus::Link::Rtu,
+            serial: SerialConfig { line_ending: ModbusConfig::default().serial.line_ending, ..serial.clone() },
+            ..Default::default()
+        };
+        let configs = [
+            SessionConfig::Modbus(rtu(&by_device)),
+            SessionConfig::Modbus(rtu(&by_model)),
+            SessionConfig::Serial(by_device),
+            SessionConfig::Serial(by_model),
+        ];
+        let sessions = configs.map(|config| SavedSession { name: "uart".into(), config });
+        let text = serialize(sessions.iter());
+        assert!(text.contains("usb = \"0483:3754\""), "{text}");
+        assert_eq!(parse(&text).unwrap(), sessions);
+    }
+
+    #[test]
     fn modbus_sessions_survive_a_round_trip() {
         let serial = SerialConfig {
             port: "COM4".into(),
@@ -557,6 +639,17 @@ pub mod tests {
     #[test]
     fn invalid_values_are_reported() {
         assert!(parse("[[session]]\ntype = \"serial\"\nname = \"u\"\nport = \"COM7\"\ndata_bits = 12").is_err());
+        let by_usb = |fields: &str| {
+            let text = format!("[[session]]\ntype = \"serial\"\nname = \"u\"\nport = \"COM7\"\n{fields}");
+            parse(&text).map(drop)
+        };
+        assert!(by_usb("find_by = \"model\"\nusb = \"0483:3754\"").is_ok());
+        assert_eq!(by_usb("find_by = \"model\"").unwrap_err(), "u: The USB device is missing");
+        assert_eq!(
+            by_usb("find_by = \"device\"\nusb = \"0483:3754\"").unwrap_err(),
+            "u: The USB serial number is missing"
+        );
+        assert!(by_usb("find_by = \"model\"\nusb = \"ST\"").is_err());
         assert!(parse("<<<<<<< HEAD").is_err());
     }
 

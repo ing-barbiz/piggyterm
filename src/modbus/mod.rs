@@ -172,8 +172,7 @@ impl ModbusConfig {
     pub fn check(&self) -> Result<(), String> {
         match self.link {
             Link::Tcp => drop(self.address()?),
-            Link::Rtu if self.serial.port.trim().is_empty() => return Err("Enter the port".into()),
-            Link::Rtu => {}
+            Link::Rtu => self.serial.check()?,
         }
         if self.block.count == 0 || self.block != self.block.shortened() {
             return Err(format!("The count must be between 1 and {}", self.block.longest()));
