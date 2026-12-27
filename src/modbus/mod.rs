@@ -27,7 +27,6 @@ pub enum Link {
 }
 
 pub const LINKS: [(Link, &str); 2] = [(Link::Tcp, "TCP"), (Link::Rtu, "RTU (serial)")];
-pub const BAUD_RATES: [u32; 8] = [1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200];
 pub const TIMEOUTS: [u32; 5] = [200, 500, 1000, 2000, 5000];
 const INTERVALS: [u32; 7] = [100, 200, 500, 1000, 2000, 5000, 10000];
 

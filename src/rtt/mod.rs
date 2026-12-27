@@ -219,17 +219,32 @@ pub fn targets(link: Link, loaded: impl FnOnce() + Send + 'static) -> Option<&'s
     LISTS[index].get().map(Vec::as_slice)
 }
 
-/// Targets containing every word the user typed, best first.
-pub fn matching<'a>(targets: &'a [String], text: &str, limit: usize) -> Vec<&'a str> {
-    let text = text.to_lowercase();
-    let words: Vec<_> = text.split_whitespace().collect();
+/// Targets containing every word the user typed, best first. Only letters and digits count.
+/// When there are none, the text may be a full part number, longer than the names in the list.
+pub fn matching<'a>(targets: &'a [String], text: &str) -> Vec<&'a str> {
+    let words: Vec<_> = text.split_whitespace().map(plain).collect();
     let place = |target: &str| {
-        let target = target.to_lowercase();
+        let target = plain(target);
         words.iter().try_fold(0, |sum, word| Some(sum + target.find(word)?))
     };
     let mut found: Vec<_> = targets.iter().filter_map(|t| Some((place(t)?, t.len(), t.as_str()))).collect();
     found.sort();
-    found.into_iter().take(limit).map(|(.., t)| t).collect()
+    if found.is_empty() { shortened(targets, &words.concat()) } else { found.into_iter().map(|(.., t)| t).collect() }
+}
+
+fn plain(text: &str) -> String {
+    text.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect()
+}
+
+/// The longest names that `part` starts with, such as STM32F407VG for STM32F407VGT6.
+/// An x in a name stands for any character.
+fn shortened<'a>(targets: &'a [String], part: &str) -> Vec<&'a str> {
+    let begins =
+        |name: &str| name.len() <= part.len() && name.chars().zip(part.chars()).all(|(n, p)| n == p || n == 'x');
+    let found: Vec<_> =
+        targets.iter().map(|t| (plain(t).len(), t)).filter(|(len, t)| *len > 5 && begins(&plain(t))).collect();
+    let longest = found.iter().map(|(len, _)| *len).max();
+    found.iter().filter(|(len, _)| Some(*len) == longest).map(|(_, t)| t.as_str()).collect()
 }
 
 #[cfg(test)]
@@ -262,10 +277,22 @@ mod tests {
     #[test]
     fn target_matches_start_with_the_closest() {
         let targets = ["STM32F407VG", "XSTM32F4", "STM32F4", "nRF52840_xxAA"].map(String::from);
-        assert_eq!(matching(&targets, "stm32f4", 2), ["STM32F4", "STM32F407VG"]);
-        assert_eq!(matching(&targets, "52840", 5), ["nRF52840_xxAA"]);
-        assert_eq!(matching(&targets, " xxaa NRF ", 5), ["nRF52840_xxAA"]);
-        assert_eq!(matching(&targets, "", 9).len(), 4);
-        assert!(matching(&targets, "stm32 nrf", 5).is_empty());
+        assert_eq!(matching(&targets, "stm32f4"), ["STM32F4", "STM32F407VG", "XSTM32F4"]);
+        assert_eq!(matching(&targets, "52840"), ["nRF52840_xxAA"]);
+        assert_eq!(matching(&targets, " xxaa NRF "), ["nRF52840_xxAA"]);
+        assert_eq!(matching(&targets, "").len(), 4);
+        assert!(matching(&targets, "stm32 nrf").is_empty());
+        for text in ["nrf52840xxaa", "nRF52840-xxAA", "nrf-52840"] {
+            assert_eq!(matching(&targets, text), ["nRF52840_xxAA"], "{text}");
+        }
+    }
+
+    #[test]
+    fn full_part_numbers_find_their_target() {
+        let targets = ["STM32F4", "STM32F407VE", "STM32F407VG", "EFR32BG1BxxxF256", "Cortex-M3"].map(String::from);
+        assert_eq!(matching(&targets, "STM32F407VGT6"), ["STM32F407VG"]);
+        assert_eq!(matching(&targets, "EFR32BG1B232F256GM48"), ["EFR32BG1BxxxF256"]);
+        assert!(matching(&targets, "STM32H7").is_empty());
+        assert!(matching(&targets, "nrf52840").is_empty());
     }
 }

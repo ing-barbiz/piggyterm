@@ -2271,6 +2271,55 @@ mod tests {
         let Some(Dialog::Session(form)) = &h.app.dialog else { panic!("Enter must only close the list") };
         let SessionConfig::Rtt(config) = form.session().config else { panic!() };
         assert_eq!(config.target, "nRF52840_xxAA");
+
+        // Rows far down the list can be reached too.
+        egui::Popup::open_id(&h.app.ctx, crate::dialogs::target_list_id());
+        h.frame(vec![]);
+        h.key(Key::A, Modifiers::COMMAND);
+        h.text("nrf52840");
+        h.frame(vec![]);
+        h.frame(vec![]);
+        h.key(Key::A, Modifiers::COMMAND);
+        h.text("stm32");
+        h.frame(vec![]);
+        h.frame(vec![]);
+        let popup = h.app.ctx.memory(|m| m.area_rect(crate::dialogs::target_list_id())).unwrap();
+        assert!(popup.height() > 260.0, "the list must grow again: {popup:?}");
+        for _ in 0..300 {
+            h.key(Key::ArrowDown, Modifiers::NONE);
+        }
+        h.key(Key::Enter, Modifiers::NONE);
+        h.frame(vec![]);
+        let Some(Dialog::Session(form)) = &h.app.dialog else { panic!() };
+        let SessionConfig::Rtt(config) = form.session().config else { panic!() };
+        let targets = crate::rtt::targets(crate::rtt::Link::Probe, || ()).unwrap();
+        assert_eq!(config.target, crate::rtt::matching(targets, "stm32")[300]);
+    }
+
+    #[test]
+    fn any_baud_rate_can_be_typed() {
+        let mut h = Harness::new();
+        let mut form = SessionForm::new(h.app.drafts());
+        form.fill(saved("uart"));
+        h.app.dialog = Some(Dialog::Session(form));
+        h.frame(vec![]);
+        h.frame(vec![]);
+        let baud_rate = |h: &Harness| {
+            let Some(Dialog::Session(form)) = &h.app.dialog else { panic!() };
+            let SessionConfig::Serial(config) = form.session().config else { panic!() };
+            config.baud_rate
+        };
+        assert_eq!(baud_rate(&h), 115200);
+        h.click(egui::pos2(329.0, 296.0));
+        h.key(Key::A, Modifiers::COMMAND);
+        h.key(Key::Backspace, Modifiers::NONE);
+        assert_eq!(baud_rate(&h), 0);
+        for key in ["7", "4", "x", "8", "8", "0"] {
+            h.text(key);
+        }
+        assert_eq!(baud_rate(&h), 74880);
+        h.key(Key::Backspace, Modifiers::NONE);
+        assert_eq!(baud_rate(&h), 7488);
     }
 
     #[test]

@@ -10,7 +10,11 @@ use crate::connection::Port;
 use crate::session::LineEnding;
 use crate::usb::{FindBy, UsbId};
 
-pub const BAUD_RATES: [u32; 10] = [9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600, 1000000, 2000000];
+/// Suggestions. Which speeds work depends on the adapter, and no system can list them all.
+pub const BAUD_RATES: [u32; 21] = [
+    300, 600, 1200, 2400, 4800, 9600, 14400, 19200, 28800, 38400, 57600, 74880, 115200, 230400, 250000, 460800, 500000,
+    921600, 1000000, 2000000, 3000000,
+];
 pub const PARITIES: [(Parity, &str); 3] = [(Parity::None, "None"), (Parity::Even, "Even"), (Parity::Odd, "Odd")];
 pub const FLOW_CONTROLS: [(FlowControl, &str); 3] =
     [(FlowControl::None, "None"), (FlowControl::Hardware, "RTS/CTS"), (FlowControl::Software, "XON/XOFF")];
@@ -97,6 +101,7 @@ impl SerialConfig {
     pub fn check(&self) -> Result<(), String> {
         match (self.find_by, &self.usb) {
             _ if self.port.trim().is_empty() => Err("Enter the port".into()),
+            _ if self.baud_rate == 0 => Err("Enter the baud rate".into()),
             (FindBy::Name, _) => Ok(()),
             (_, None) => Err("The USB device is missing".into()),
             (FindBy::Device, Some(usb)) if usb.serial.is_none() => Err("The USB serial number is missing".into()),
@@ -114,14 +119,20 @@ impl SerialConfig {
             .flow_control(self.flow_control)
             .timeout(Duration::from_millis(10))
             .open()
-            .map_err(|e| io::Error::other(explain(&name, &e)))?;
+            .map_err(|e| io::Error::other(explain(&name, self.baud_rate, &e)))?;
         Ok(Box::new(port))
     }
 }
 
-fn explain(name: &str, error: &serialport::Error) -> String {
+fn explain(name: &str, baud_rate: u32, error: &serialport::Error) -> String {
     let listed = available_ports().iter().any(|p| p.name.eq_ignore_ascii_case(name));
-    if listed { format!("Cannot open {name}: {error}") } else { format!("{name} not found") }
+    match error.kind {
+        _ if !listed => format!("{name} not found"),
+        // Ports in use are reported this way.
+        serialport::ErrorKind::NoDevice => format!("Cannot open {name}: {error}"),
+        // The driver may refuse the speed.
+        _ => format!("Cannot open {name} at {baud_rate} baud: {error}"),
+    }
 }
 
 /// macOS has two names for each port.
@@ -181,6 +192,8 @@ mod tests {
     fn summary_is_compact() {
         let config = SerialConfig { port: "COM7".into(), ..Default::default() };
         assert_eq!(config.summary(), "COM7 · 115200 8N1");
+        assert!(config.check().is_ok());
+        assert!(SerialConfig { baud_rate: 0, ..config }.check().is_err());
     }
 
     #[test]

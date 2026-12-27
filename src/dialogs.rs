@@ -483,6 +483,32 @@ fn find_by_field(ui: &mut egui::Ui, config: &mut SerialConfig, ports: &[serial::
     config.usb = usb.filter(|_| config.find_by != FindBy::Name);
 }
 
+/// Any speed can be typed, as only the adapter knows which ones work.
+fn baud_rate_field(ui: &mut egui::Ui, config: &mut SerialConfig) {
+    field(ui, "Baud rate", |ui| {
+        let mut text = if config.baud_rate == 0 { String::new() } else { config.baud_rate.to_string() };
+        text_or_list(ui, &mut text, "115200", "Common speeds", |ui, text| {
+            egui::Grid::new("baud-rates").spacing([4.0, 4.0]).show(ui, |ui| {
+                for row in serial::BAUD_RATES.chunks(3) {
+                    for rate in row {
+                        let button = egui::Button::selectable(*rate == config.baud_rate, rate.to_string());
+                        if ui.add_sized([80.0, 34.0], button).clicked() {
+                            *text = rate.to_string();
+                        }
+                    }
+                    ui.end_row();
+                }
+            });
+        });
+        config.baud_rate = parse_baud_rate(&text);
+    });
+}
+
+/// Ignores what is not a digit. Zero when there is nothing left.
+fn parse_baud_rate(text: &str) -> u32 {
+    text.chars().filter(char::is_ascii_digit).take(8).collect::<String>().parse().unwrap_or(0)
+}
+
 fn parity_field(ui: &mut egui::Ui, config: &mut SerialConfig) {
     field(ui, "Parity", |ui| {
         choice(ui, "parity", &mut config.parity, &serial::PARITIES.map(|(v, n)| (v, n.into())));
@@ -508,9 +534,7 @@ fn modbus_fields(ui: &mut egui::Ui, config: &mut ModbusConfig, ports: &mut Vec<s
         port_field(ui, &mut config.serial, ports);
         ui.end_row();
         find_by_field(ui, &mut config.serial, ports);
-        field(ui, "Baud rate", |ui| {
-            number(ui, "modbus-baud", &mut config.serial.baud_rate, &modbus::BAUD_RATES, "");
-        });
+        baud_rate_field(ui, &mut config.serial);
         ui.end_row();
         parity_field(ui, &mut config.serial);
         stop_bits_field(ui, &mut config.serial);
@@ -526,9 +550,7 @@ fn serial_fields(ui: &mut egui::Ui, config: &mut SerialConfig, ports: &mut Vec<s
     port_field(ui, config, ports);
     find_by_field(ui, config, ports);
     ui.end_row();
-    field(ui, "Baud rate", |ui| {
-        number(ui, "baud", &mut config.baud_rate, &serial::BAUD_RATES, "");
-    });
+    baud_rate_field(ui, config);
     field(ui, "Data bits", |ui| {
         choice(ui, "data", &mut config.data_bits, &[(DataBits::Eight, "8".into()), (DataBits::Seven, "7".into())]);
     });
@@ -555,7 +577,6 @@ pub fn target_list_id() -> egui::Id {
 
 /// A drop-down list of targets with a search field on top.
 fn target_picker(ui: &mut egui::Ui, target: &mut String, targets: Option<&[String]>, search: &mut TargetSearch) {
-    const LIMIT: usize = 200;
     let label = match target.as_str() {
         "" => RichText::new("Choose...").color(theme::MUTED),
         name => RichText::new(name),
@@ -586,7 +607,7 @@ fn target_picker(ui: &mut egui::Ui, target: &mut String, targets: Option<&[Strin
             ui.label(RichText::new("Loading...").color(theme::MUTED));
             return;
         };
-        let found = rtt::matching(targets, &search.text, LIMIT);
+        let found = rtt::matching(targets, &search.text);
         if found.is_empty() {
             ui.label(RichText::new("No matching targets").color(theme::MUTED));
             return;
@@ -594,23 +615,29 @@ fn target_picker(ui: &mut egui::Ui, target: &mut String, targets: Option<&[Strin
         let row = if down { search.row + 1 } else { search.row.saturating_sub(up as usize) };
         search.row = row.min(found.len() - 1);
         let mut chosen = enter.then(|| found[search.row]);
-        egui::ScrollArea::vertical().max_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
+        // Only the rows in view are drawn, as there can be thousands.
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let height = ui.spacing().interact_size.y;
+        // Without a minimum, the list stays as low as it was with few rows.
+        let list = egui::ScrollArea::vertical().max_height(260.0).min_scrolled_height(260.0).auto_shrink([false, true]);
+        list.show_rows(ui, height, found.len(), |ui, rows| {
+            let (area, first) = (ui.max_rect(), rows.start);
+            let place = |row: usize| {
+                let top = area.top() + (row as f32 - first as f32) * height;
+                egui::Rect::from_min_size(egui::pos2(area.left(), top), egui::vec2(area.width(), height))
+            };
+            if up || down || edit.changed() {
+                ui.scroll_to_rect(place(search.row), None);
+            }
             ui.with_layout(Layout::top_down_justified(Align::Min), |ui| {
-                for (i, name) in found.iter().enumerate() {
-                    let response = ui.selectable_label(i == search.row, *name);
-                    if response.clicked() {
-                        chosen = Some(name);
-                    }
-                    if i == search.row && (up || down || edit.changed()) {
-                        response.scroll_to_me(None);
+                for i in rows {
+                    let label = egui::Button::selectable(i == search.row, found[i]).min_size(egui::vec2(0.0, height));
+                    if ui.add(label).clicked() {
+                        chosen = Some(found[i]);
                     }
                 }
             });
         });
-        if found.len() == LIMIT {
-            ui.label(RichText::new("Type to narrow the list").small().color(theme::MUTED));
-        }
         if let Some(name) = chosen {
             *target = name.to_owned();
             ui.close();

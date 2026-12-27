@@ -68,7 +68,7 @@ type = "serial"
 name = "sensor-uart"
 port = "COM7"
 # Optional, with these defaults:
-baud_rate = 115200
+baud_rate = 115200      # any speed that the adapter accepts
 data_bits = 8
 parity = "none"         # none, even, odd
 stop_bits = 1
