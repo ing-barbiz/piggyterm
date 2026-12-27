@@ -13,6 +13,8 @@ use crate::widgets::{arrow, choice, number, quiet};
 const ROW: f32 = 28.0;
 const ADDRESS_WIDTH: f32 = 90.0;
 const VALUE_WIDTH: f32 = 200.0;
+/// Two rows of settings and a few values.
+const TABLE_HEIGHT: f32 = 320.0;
 
 /// What a session shows. Only the values are shared with the worker.
 pub struct Panel {
@@ -66,8 +68,8 @@ impl Panel {
         if self.traffic {
             // The list of a search needs room too.
             let smallest = if terminal.lock().unwrap().search.shows_list() { 320.0 } else { 60.0 };
-            // In a low section, the table keeps half of the height.
-            let largest = (ui.available_height() * 0.5).clamp(smallest, 400.0);
+            // In a low section, the table comes first.
+            let largest = (ui.available_height() - TABLE_HEIGHT - 40.0).clamp(smallest, 400.0);
             Side::bottom("traffic")
                 .resizable(true)
                 .default_size(180.0)
@@ -86,10 +88,16 @@ impl Panel {
             }
         });
         egui::CentralPanel::default().frame(Frame::new()).show(ui, |ui| {
-            controls(ui, &mut config);
-            self.state(ui, connected);
-            // The table still belongs to the settings that were not applied yet.
-            self.rows(ui, &old, connected);
+            // Without room for the settings and some rows, everything scrolls.
+            let size = vec2(ui.available_width(), ui.available_height().max(TABLE_HEIGHT));
+            egui::ScrollArea::vertical().id_salt("low").auto_shrink(false).show(ui, |ui| {
+                ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
+                    controls(ui, &mut config);
+                    self.state(ui, connected);
+                    // The table still belongs to the settings that were not applied yet.
+                    self.rows(ui, &old, connected);
+                });
+            });
         });
         config
     }
