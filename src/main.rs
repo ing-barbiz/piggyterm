@@ -25,6 +25,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("piggyterm")
+            .with_app_id("piggyterm")
             .with_icon(widgets::icon())
             .with_inner_size([1180.0, 740.0])
             .with_min_inner_size([720.0, 640.0]),

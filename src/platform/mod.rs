@@ -1,17 +1,23 @@
 //! What differs between operating systems. Each one provides the same items.
 
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(unix)]
+mod unix;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(target_os = "linux")]
+pub use linux::*;
 #[cfg(target_os = "macos")]
 pub use macos::*;
 #[cfg(windows)]
 pub use windows::*;
 
-#[cfg(not(any(windows, target_os = "macos")))]
-compile_error!("piggyterm runs on Windows and macOS");
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+compile_error!("piggyterm runs on Windows, macOS and Linux");
 
 #[cfg(test)]
 mod tests {

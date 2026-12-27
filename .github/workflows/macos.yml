@@ -2,7 +2,7 @@ name: macOS
 
 on:
   push:
-    branches: [main, macos]
+    branches: [main, macos, linux]
   pull_request:
 
 permissions:

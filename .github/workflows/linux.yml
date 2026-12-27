@@ -1,0 +1,49 @@
+name: Linux
+
+on:
+  push:
+    branches: [main, linux]
+  pull_request:
+
+permissions:
+  contents: read
+
+# An older system, so that the program also runs on distributions that are not the latest.
+jobs:
+  test:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install -y dbus gnome-keyring
+      - run: rustup update stable && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked --no-run
+      - name: Test, with an open keyring
+        run: dbus-run-session -- sh -c 'echo test | gnome-keyring-daemon --unlock --components=secrets && cargo test --locked'
+
+  app:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install -y xvfb imagemagick libxkbcommon-x11-0 libegl1 libgl1-mesa-dri udev
+      - run: rustup update stable && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sh tools/linux-tar.sh
+      - name: Start the app
+        run: |
+          cat > start.sh <<'END'
+          target/linux/piggyterm-*-linux-x64/piggyterm &
+          sleep 10
+          import -window root target/linux/screen.png
+          kill $!
+          END
+          xvfb-run -a -s "-screen 0 1280x800x24" sh -e start.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: piggyterm-linux
+          path: |
+            target/linux/*.tar.gz
+            target/linux/screen.png

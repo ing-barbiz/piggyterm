@@ -3,12 +3,12 @@
 
 # piggyterm
 
-A sleek dark terminal for SSH, serial, RTT and Modbus sessions on Windows and macOS.
+A sleek dark terminal for SSH, serial, RTT and Modbus sessions on Windows, macOS and Linux.
 
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-3DA639?style=flat-square"></a>
   <a href="https://www.rust-lang.org"><img alt="Made with Rust" src="https://img.shields.io/badge/made_with-Rust-CE422B?style=flat-square&logo=rust&logoColor=white"></a>
   <a href="https://github.com/emilk/egui"><img alt="Interface: egui" src="https://img.shields.io/badge/interface-egui-8250DF?style=flat-square"></a>
-  <a href="#build"><img alt="Platform: Windows, macOS" src="https://img.shields.io/badge/platform-Windows_%7C_macOS-0078D4?style=flat-square"></a>
+  <a href="#build"><img alt="Platform: Windows, macOS, Linux" src="https://img.shields.io/badge/platform-Windows_%7C_macOS_%7C_Linux-0078D4?style=flat-square"></a>
   <a href="#collections"><img alt="Sessions: SSH, serial, RTT, Modbus" src="https://img.shields.io/badge/sessions-SSH_%7C_serial_%7C_RTT_%7C_Modbus-0E8A8A?style=flat-square"></a>
 
   <img src="assets/screenshot.png" width="800" alt="piggyterm connected to a target over RTT">
@@ -23,8 +23,14 @@ Get the zip from the [latest release](https://github.com/ing-barbiz/piggyterm/re
 
 - **Windows** (64-bit): run `piggyterm.exe`. The program is not signed, so Windows may show a warning the first time: choose **More info > Run anyway**.
 - **macOS** (Apple Silicon): move `piggyterm.app` to Applications and open it. macOS refuses it the first time, because it is not signed by a registered developer: go to **System Settings > Privacy & Security** and choose **Open Anyway**. This version is new and has been tried very little.
+- **Linux** (64-bit, x86): not in the releases yet, so see [Build](#build). It has not been tried with real devices.
 
-This page gives the folders and shortcuts of Windows. On macOS, `%APPDATA%\piggyterm` is `~/Library/Application Support/piggyterm`, passwords are kept in the Keychain, and serial ports have names such as `/dev/cu.usbserial-1`.
+This page gives the folders and shortcuts of Windows. On macOS, `%APPDATA%\piggyterm` is `~/Library/Application Support/piggyterm`, passwords are kept in the Keychain, and serial ports have names such as `/dev/cu.usbserial-1`. On Linux, the folder is `~/.config/piggyterm`, the shortcuts are the same as on Windows, and passwords are kept in the keyring of the desktop, such as GNOME Keyring or KWallet.
+
+Linux does not let every user reach the hardware:
+
+- **Serial ports:** add yourself to their group with `sudo usermod -aG dialout $USER`, then log in again. On Arch the group is `uucp`.
+- **ST-Link and CMSIS-DAP probes:** copy `69-piggyterm.rules` to `/etc/udev/rules.d`, as the file explains. J-Link needs only the SEGGER software.
 
 ## Build
 
@@ -36,7 +42,7 @@ rustup override set stable-x86_64-pc-windows-gnu
 cargo run --release
 ```
 
-On macOS, `cargo run --release` is enough, and `sh tools/macos-app.sh` makes the app.
+On macOS, `cargo run --release` is enough, and `sh tools/macos-app.sh` makes the app. On Linux it is the same, with a C compiler installed, and `sh tools/linux-tar.sh` makes the package.
 
 `cargo run -- --demo` opens sample sessions, to work on the interface without a device.
 

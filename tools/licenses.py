@@ -38,7 +38,7 @@ def main(output, target="x86_64-pc-windows-gnu"):
         "piggyterm includes the libraries below. The source code of each one is at the address beside it.",
         "It also includes the Rust standard library (MIT OR Apache-2.0, https://github.com/rust-lang/rust)",
     ]
-    if target.endswith("-gnu"):
+    if target.endswith("-windows-gnu"):
         lines += [
             "and the mingw-w64 and GCC runtimes (https://www.mingw-w64.org, https://gcc.gnu.org), the latter under",
             "the GPL with the GCC Runtime Library Exception.",

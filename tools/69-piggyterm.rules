@@ -1,0 +1,10 @@
+# Lets the user who is logged in use ST-Link and CMSIS-DAP probes.
+# J-Link probes have the rules of the SEGGER software.
+#
+# sudo cp 69-piggyterm.rules /etc/udev/rules.d/
+# sudo udevadm control --reload
+# Then plug the probe in again.
+
+SUBSYSTEM=="usb", ATTR{idVendor}=="0483", ATTR{idProduct}=="3744|3748|374[a-f]|375[2-7]", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{product}=="*CMSIS-DAP*", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{product}=="*CMSIS-DAP*", TAG+="uaccess"
