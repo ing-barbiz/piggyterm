@@ -19,11 +19,11 @@ A sleek dark terminal for SSH, serial, RTT and Modbus sessions on Windows, macOS
 
 ## Download
 
-Get the zip from the [latest release](https://github.com/ing-barbiz/piggyterm/releases/latest), and extract it. There is nothing to install.
+Get the file for your system from the [latest release](https://github.com/ing-barbiz/piggyterm/releases/latest), and extract it. There is nothing to install.
 
 - **Windows** (64-bit): run `piggyterm.exe`. The program is not signed, so Windows may show a warning the first time: choose **More info > Run anyway**.
 - **macOS** (Apple Silicon): move `piggyterm.app` to Applications and open it. macOS refuses it the first time, because it is not signed by a registered developer: go to **System Settings > Privacy & Security** and choose **Open Anyway**. This version is new and has been tried very little.
-- **Linux** (64-bit, x86): not in the releases yet, so see [Build](#build). It has not been tried with real devices.
+- **Linux** (64-bit x86, from the times of Ubuntu 22.04 and Debian 12 or later): run `./piggyterm`. This version is new and has not been tried with real devices. Serial ports and probes need the steps below.
 
 This page gives the folders and shortcuts of Windows. On macOS, `%APPDATA%\piggyterm` is `~/Library/Application Support/piggyterm`, passwords are kept in the Keychain, and serial ports have names such as `/dev/cu.usbserial-1`. On Linux, the folder is `~/.config/piggyterm`, the shortcuts are the same as on Windows, and passwords are kept in the keyring of the desktop, such as GNOME Keyring or KWallet.
 
