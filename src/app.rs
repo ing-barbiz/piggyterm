@@ -26,7 +26,7 @@ use crate::{theme, update};
 const NEW_SESSION: KeyboardShortcut = KeyboardShortcut::new(SHORTCUT, Key::T);
 const CLOSE_TAB: KeyboardShortcut = KeyboardShortcut::new(SHORTCUT, Key::W);
 const FIND: KeyboardShortcut = KeyboardShortcut::new(SHORTCUT, Key::F);
-/// Outside SSH, where Ctrl+F belongs to the remote programs.
+/// Outside shells, where Ctrl+F belongs to the programs.
 const FIND_SHORT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
 const NEXT_TAB: KeyboardShortcut = KeyboardShortcut::new(Modifiers::CTRL, Key::Tab);
 
@@ -41,7 +41,7 @@ struct Session {
     secret: Option<String>,
     /// Whether to save what it receives to a file.
     log: bool,
-    /// Whether to show when each line came. Not used by SSH sessions.
+    /// Whether to show when each line came. Not used by shells.
     times: bool,
     /// Whether to show the bytes received instead of the text.
     hex: bool,
@@ -181,7 +181,7 @@ enum Action {
 }
 
 impl App {
-    /// Handles `--demo`, optionally followed by `dialog`, `rtt`, `target`, `collection`, `send`, `modbus`, `sections` or `waiting`, in debug builds.
+    /// Handles `--demo`, optionally followed by `dialog`, `rtt`, `target`, `collection`, `send`, `modbus`, `sections`, `shell` or `waiting`, in debug builds.
     pub fn from_args(ctx: &egui::Context) -> Self {
         if cfg!(debug_assertions) {
             let mut args = std::env::args().skip_while(|a| a != "--demo");
@@ -309,6 +309,18 @@ impl App {
                 }
             }
             Some("collection") => self.dialog = Some(Dialog::Collection { rename: None, name: String::new() }),
+            Some("shell" | "shell-form") => {
+                let saved = SavedSession { name: "local".into(), config: SessionConfig::Shell(Default::default()) };
+                if mode == Some("shell-form") {
+                    let mut form = SessionForm::new(bench);
+                    form.fill(saved);
+                    self.dialog = Some(Dialog::Session(form));
+                } else {
+                    let id = self.add_session(bench, saved);
+                    self.connect(id);
+                    self.open(id);
+                }
+            }
             Some("ssh" | "password" | "trust") => {
                 let config = crate::ssh::SshConfig {
                     host: "gateway.example.com".into(),
@@ -684,7 +696,8 @@ impl App {
             let idle = group.sessions.iter().filter(|s| !s.is_live()).map(|s| s.id).collect::<Vec<_>>();
             idle.into_iter().for_each(|id| self.connect_if_free(id));
         } else {
-            group.sessions.iter_mut().for_each(|s| s.connection = None);
+            let sessions = group.sessions.iter_mut().filter(|s| s.saved.config.follows_auto());
+            sessions.for_each(|s| s.connection = None);
         }
         self.save_active();
     }
@@ -710,7 +723,8 @@ impl App {
 
     /// Connects on behalf of Auto, which never takes the hardware from another session.
     fn connect_if_free(&mut self, id: Id) {
-        if self.rivals(id).is_empty() {
+        let follows = self.session(id).is_some_and(|s| s.saved.config.follows_auto());
+        if follows && self.rivals(id).is_empty() {
             self.connect(id);
         }
     }
@@ -735,7 +749,7 @@ impl App {
             }
             for session in &group.sessions {
                 set_log(session, &self.log_dir, &group.name);
-                let shows_times = session.times && !matches!(session.saved.config, SessionConfig::Ssh(_));
+                let shows_times = session.times && !session.saved.config.is_shell();
                 session.terminal.lock().unwrap().show_times = shows_times;
                 if shows_times {
                     times.push(format!("{}/{}", group.name, session.saved.name));
@@ -857,10 +871,9 @@ impl App {
 
     /// Closes a tab. Sessions of an active collection stay connected in the background.
     fn close(&mut self, id: Id) {
-        if !self.group_of(id).is_some_and(|g| g.active) {
-            if let Some(session) = self.session(id) {
-                session.connection = None;
-            }
+        let active = self.group_of(id).is_some_and(|g| g.active);
+        if let Some(session) = self.session(id).filter(|s| !active || !s.saved.config.follows_auto()) {
+            session.connection = None;
         }
         self.focus_terminal |= self.current() == Some(id);
         self.layout.close(id);
@@ -898,8 +911,8 @@ impl App {
             }
         }
         let session = self.current().and_then(|id| self.session(id));
-        let remote = session.is_none_or(|s| matches!(s.saved.config, SessionConfig::Ssh(_)));
-        if pressed(FIND) || (!remote && pressed(FIND_SHORT)) {
+        let shell = session.is_none_or(|s| s.saved.config.is_shell());
+        if pressed(FIND) || (!shell && pressed(FIND_SHORT)) {
             self.find();
         }
         let size = self.settings.text_size.unwrap_or(theme::TEXT_SIZE);
@@ -1269,7 +1282,7 @@ impl App {
                             close = Some(*id);
                         }
                     });
-                    let hint = if group.active {
+                    let hint = if group.active && session.saved.config.follows_auto() {
                         format!("Close, and stay connected ({SHORTCUT_NAME}W)")
                     } else {
                         format!("Close and disconnect ({SHORTCUT_NAME}W)")
@@ -1354,7 +1367,7 @@ impl App {
                         toggled = true;
                     }
                 }
-                if !matches!(session.saved.config, SessionConfig::Ssh(_)) && !session.hex {
+                if !session.saved.config.is_shell() && !session.hex {
                     let hint = "Show when each line came, on the clock of this PC";
                     if toggle(ui, session.times, "Time").on_hover_text(hint).clicked() {
                         session.times = !session.times;
@@ -2017,6 +2030,31 @@ mod tests {
         app.open(id);
         app.close(id);
         assert_eq!(app.session(id).unwrap().status(), Status::Disconnected);
+    }
+
+    #[test]
+    fn auto_leaves_shells_alone() {
+        let dir = TempDir::new();
+        let mut first = app(&dir.0);
+        let bench = collection(&mut first, "Test bench");
+        let config = SessionConfig::Shell(crate::shell::ShellConfig::default());
+        let id = first.add_session(bench, SavedSession { name: "local".into(), config });
+        first.save(bench);
+        first.set_active(bench, true);
+        assert!(first.session(id).unwrap().connection.is_none());
+        // Not even after a restart, or when the file changes.
+        let second = app(&dir.0);
+        assert!(second.groups[0].active && second.groups[0].sessions[0].connection.is_none());
+
+        // Turning Auto off does not end a shell in use, and closing its tab does.
+        connect_echo(&mut first, id);
+        first.open(id);
+        first.set_active(bench, false);
+        assert_eq!(first.session(id).unwrap().status(), Status::Connected);
+        first.set_active(bench, true);
+        assert_eq!(first.session(id).unwrap().status(), Status::Connected);
+        first.close(id);
+        assert_eq!(first.session(id).unwrap().status(), Status::Disconnected);
     }
 
     #[test]

@@ -11,6 +11,7 @@ use crate::modbus::{self, Block, Format, ModbusConfig, Registers, WordOrder};
 use crate::rtt::{Interface, Link, RttConfig, Search};
 use crate::serial::SerialConfig;
 use crate::session::{LineEnding, SavedSession, SessionConfig};
+use crate::shell::ShellConfig;
 use crate::ssh::{Auth, SshConfig};
 use crate::usb::{FindBy, UsbId};
 
@@ -48,6 +49,16 @@ enum FileSession {
     Serial(FileSerial),
     Rtt(FileRtt),
     Modbus(FileModbus),
+    Shell(FileShell),
+}
+
+#[derive(Serialize, Deserialize)]
+struct FileShell {
+    name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    command: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    folder: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -365,6 +376,10 @@ impl From<&SavedSession> for FileSession {
             }
             SessionConfig::Rtt(c) => return Self::Rtt(FileRtt::new(session.name.clone(), c)),
             SessionConfig::Modbus(c) => return Self::Modbus(FileModbus::new(session.name.clone(), c)),
+            SessionConfig::Shell(c) => {
+                let (command, folder) = (c.command.clone(), c.folder.clone());
+                return Self::Shell(FileShell { name: session.name.clone(), command, folder });
+            }
         };
         Self::Serial(FileSerial {
             name: session.name.clone(),
@@ -394,6 +409,10 @@ impl TryFrom<FileSession> for SavedSession {
             FileSession::Ssh(s) => return s.try_into(),
             FileSession::Rtt(s) => return s.try_into(),
             FileSession::Modbus(s) => return s.try_into(),
+            FileSession::Shell(s) => {
+                let config = ShellConfig { command: s.command, folder: s.folder };
+                return Ok(Self { name: s.name, config: SessionConfig::Shell(config) });
+            }
         };
         let bits = |what: &str, value: u8| format!("{}: {value} is not a valid number of {what}", s.name);
         let (find_by, usb) = s.device.read().map_err(|e| format!("{}: {e}", s.name))?;
@@ -640,6 +659,17 @@ pub mod tests {
         let expected = ModbusConfig { server: "plc".into(), ..Default::default() };
         assert_eq!(parse(short).unwrap()[0].config, SessionConfig::Modbus(expected));
         assert!(parse(&format!("{short}count = 126")).is_err());
+    }
+
+    #[test]
+    fn shells_round_trip() {
+        let command = r#""C:\Program Files\Git\bin\bash.exe" -li"#.to_owned();
+        let custom = ShellConfig { command, folder: "~/repos".into() };
+        let sessions = [ShellConfig::default(), custom]
+            .map(|c| SavedSession { name: "local".into(), config: SessionConfig::Shell(c) });
+        let text = serialize(sessions.iter());
+        assert_eq!(parse(&text).unwrap(), sessions, "{text}");
+        assert_eq!(parse("[[session]]\ntype = \"shell\"\nname = \"local\"").unwrap(), sessions[..1]);
     }
 
     #[test]

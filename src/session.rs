@@ -8,6 +8,7 @@ use crate::connection::{Port, RETRY_LOCAL, RETRY_REMOTE, Retry};
 use crate::modbus::{self, ModbusConfig};
 use crate::rtt::{self, RttConfig};
 use crate::serial::SerialConfig;
+use crate::shell::ShellConfig;
 use crate::ssh::{self, Local, SshConfig};
 
 /// What the send field adds after each line.
@@ -41,6 +42,7 @@ pub enum SessionConfig {
     Serial(SerialConfig),
     Rtt(RttConfig),
     Modbus(ModbusConfig),
+    Shell(ShellConfig),
 }
 
 /// A session as the user saved it.
@@ -63,6 +65,7 @@ impl SessionConfig {
             Self::Serial(_) => "Serial",
             Self::Rtt(_) => "RTT",
             Self::Modbus(_) => "Modbus",
+            Self::Shell(_) => "Shell",
         }
     }
 
@@ -73,6 +76,7 @@ impl SessionConfig {
             Self::Serial(c) => c.port.clone(),
             Self::Rtt(c) => c.default_name(),
             Self::Modbus(c) => c.default_name(),
+            Self::Shell(c) => c.default_name(),
         }
     }
 
@@ -82,22 +86,34 @@ impl SessionConfig {
             Self::Serial(c) => c.summary(),
             Self::Rtt(c) => c.summary(),
             Self::Modbus(c) => c.summary(),
+            Self::Shell(c) => c.summary(),
         }
+    }
+
+    /// Whether programs draw on the whole screen, and expect every key.
+    pub fn is_shell(&self) -> bool {
+        matches!(self, Self::Ssh(_) | Self::Shell(_))
+    }
+
+    /// Whether Auto connects it. Shells of this PC wait for the user, because a collection that
+    /// others can change must not run programs here.
+    pub fn follows_auto(&self) -> bool {
+        !matches!(self, Self::Shell(_))
     }
 
     pub fn lf_is_newline(&self) -> bool {
         match self {
-            Self::Ssh(_) => false,
+            Self::Ssh(_) | Self::Shell(_) => false,
             Self::Serial(c) => c.lf_is_newline,
             Self::Rtt(c) => c.lf_is_newline,
             Self::Modbus(_) => true,
         }
     }
 
-    /// The ending of the send field. SSH has none, because its shell edits lines itself, and Modbus has no lines.
+    /// The ending of the send field. Shells have none, because they edit lines themselves, and Modbus has no lines.
     pub fn line_ending(&self) -> Option<LineEnding> {
         match self {
-            Self::Ssh(_) | Self::Modbus(_) => None,
+            Self::Ssh(_) | Self::Shell(_) | Self::Modbus(_) => None,
             Self::Serial(c) => Some(c.line_ending),
             Self::Rtt(c) => Some(c.line_ending),
         }
@@ -105,7 +121,7 @@ impl SessionConfig {
 
     pub fn set_line_ending(&mut self, ending: LineEnding) {
         match self {
-            Self::Ssh(_) | Self::Modbus(_) => {}
+            Self::Ssh(_) | Self::Shell(_) | Self::Modbus(_) => {}
             Self::Serial(c) => c.line_ending = ending,
             Self::Rtt(c) => c.line_ending = ending,
         }
@@ -118,7 +134,7 @@ impl SessionConfig {
             Self::Modbus(c) if c.link == modbus::Link::Rtu => Some(Hardware::Port(&c.serial)),
             Self::Rtt(c) if c.link == rtt::Link::JLink => Some(Hardware::JLink),
             Self::Rtt(c) if c.link == rtt::Link::Probe => Some(Hardware::Probe(&c.probe)),
-            Self::Ssh(_) | Self::Modbus(_) | Self::Rtt(_) => None,
+            Self::Ssh(_) | Self::Shell(_) | Self::Modbus(_) | Self::Rtt(_) => None,
         }
     }
 
@@ -152,6 +168,7 @@ impl SessionConfig {
             Self::Serial(c) => c.open(),
             Self::Rtt(c) => c.open(),
             Self::Modbus(c) => c.open(table),
+            Self::Shell(c) => c.open(),
         }
     }
 }

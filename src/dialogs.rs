@@ -8,6 +8,7 @@ use crate::platform;
 use crate::rtt::{self, Link, ProbeInfo, RttConfig, Search};
 use crate::serial::{self, SerialConfig};
 use crate::session::{SavedSession, SessionConfig};
+use crate::shell::ShellConfig;
 use crate::ssh::config_file::Host;
 use crate::ssh::{self, Auth, SshConfig};
 use crate::storage;
@@ -53,6 +54,7 @@ enum Kind {
     Serial,
     Rtt,
     Modbus,
+    Shell,
 }
 
 /// The probes found, the kind of link they were listed for, and what it lacks.
@@ -71,6 +73,7 @@ pub struct SessionForm {
     serial: SerialConfig,
     rtt: RttConfig,
     modbus: ModbusConfig,
+    shell: ShellConfig,
     ports: Vec<serial::PortInfo>,
     probes: Option<Probes>,
     search: TargetSearch,
@@ -94,6 +97,7 @@ impl SessionForm {
             },
             serial: SerialConfig { port, ..Default::default() },
             rtt: RttConfig::default(),
+            shell: ShellConfig::default(),
             ports,
             probes: None,
             search: TargetSearch::default(),
@@ -118,6 +122,7 @@ impl SessionForm {
             SessionConfig::Serial(config) => (self.kind, self.serial) = (Kind::Serial, config),
             SessionConfig::Rtt(config) => (self.kind, self.rtt) = (Kind::Rtt, config),
             SessionConfig::Modbus(config) => (self.kind, self.modbus) = (Kind::Modbus, config),
+            SessionConfig::Shell(config) => (self.kind, self.shell) = (Kind::Shell, config),
         }
         // Shows the name that the device has now.
         for serial in [&mut self.serial, &mut self.modbus.serial] {
@@ -145,6 +150,10 @@ impl SessionForm {
                 c.serial = c.serial.to_save();
                 SessionConfig::Modbus(c)
             }
+            Kind::Shell => SessionConfig::Shell(ShellConfig {
+                command: self.shell.command.trim().to_owned(),
+                folder: self.shell.folder.trim().to_owned(),
+            }),
         };
         let name = match self.name.trim() {
             "" => config.default_name(),
@@ -170,6 +179,7 @@ impl SessionForm {
             Kind::Serial => self.serial.check(),
             Kind::Rtt => self.rtt.check(),
             Kind::Modbus => self.modbus.check(),
+            Kind::Shell => Ok(()),
         }
     }
 }
@@ -310,9 +320,33 @@ fn text_or_list(
     .inner
 }
 
+/// A text field with a button beside it to choose a file or a folder.
+fn text_or_path(
+    ui: &mut egui::Ui,
+    text: &mut String,
+    hint: &str,
+    tooltip: &str,
+    pick: impl FnOnce() -> Option<std::path::PathBuf>,
+) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        text_edit(text).hint_text(hint).desired_width(WIDTH - 51.0).show(ui);
+        if ui.add_sized([47.0, 34.0], egui::Button::new("...")).on_hover_text(tooltip).clicked() {
+            if let Some(path) = pick() {
+                *text = path.to_string_lossy().into_owned();
+            }
+        }
+    });
+}
+
 fn session_fields(ui: &mut egui::Ui, form: &mut SessionForm, groups: &[(Id, String)]) {
-    const KINDS: [(Kind, &str); 4] =
-        [(Kind::Ssh, "SSH"), (Kind::Serial, "Serial"), (Kind::Rtt, "RTT"), (Kind::Modbus, "Modbus")];
+    const KINDS: [(Kind, &str); 5] = [
+        (Kind::Ssh, "SSH"),
+        (Kind::Serial, "Serial"),
+        (Kind::Rtt, "RTT"),
+        (Kind::Modbus, "Modbus"),
+        (Kind::Shell, "Shell"),
+    ];
     ui.columns(KINDS.len(), |columns| {
         for (ui, (kind, name)) in columns.iter_mut().zip(KINDS) {
             let selected = form.kind == kind;
@@ -361,6 +395,13 @@ fn session_fields(ui: &mut egui::Ui, form: &mut SessionForm, groups: &[(Id, Stri
             grid("modbus-form").show(ui, |ui| modbus_fields(ui, &mut form.modbus, &mut form.ports));
             ui.add_space(6.0);
             let note = "Choose which registers to read once the session is open.";
+            ui.label(RichText::new(note).small().color(theme::MUTED));
+            return;
+        }
+        Kind::Shell => {
+            grid("shell-form").show(ui, |ui| shell_fields(ui, &mut form.shell));
+            ui.add_space(6.0);
+            let note = "Runs on this PC. It starts only when you connect it, even in a collection on Auto.";
             ui.label(RichText::new(note).small().color(theme::MUTED));
             return;
         }
@@ -413,19 +454,32 @@ fn ssh_fields(ui: &mut egui::Ui, form: &mut SessionForm) {
         Auth::Agent => note(ui, platform::AGENT_NOTE),
         Auth::Key => {
             field(ui, "Key file", |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    text_edit(&mut form.ssh.key_file).hint_text("Usual keys").desired_width(WIDTH - 51.0).show(ui);
-                    if ui.add_sized([47.0, 34.0], egui::Button::new("...")).on_hover_text("Choose a file").clicked() {
-                        if let Some(file) = rfd::FileDialog::new().pick_file() {
-                            form.ssh.key_file = file.to_string_lossy().into_owned();
-                        }
-                    }
-                });
+                let pick = || rfd::FileDialog::new().pick_file();
+                text_or_path(ui, &mut form.ssh.key_file, "Usual keys", "Choose a file", pick);
             });
             note(ui, "Empty for the usual keys in .ssh, such as id_ed25519. PuTTY .ppk files work too.");
         }
     }
+    ui.end_row();
+}
+
+fn shell_fields(ui: &mut egui::Ui, config: &mut ShellConfig) {
+    field(ui, "Command", |ui| {
+        text_or_list(ui, &mut config.command, "Default shell", "Shells on this PC", |ui, text| {
+            if ui.button("Default shell").clicked() {
+                text.clear();
+            }
+            for (name, command) in platform::shells() {
+                if ui.button(name).clicked() {
+                    *text = command;
+                }
+            }
+        });
+    });
+    field(ui, "Start in", |ui| {
+        let pick = || rfd::FileDialog::new().pick_folder();
+        text_or_path(ui, &mut config.folder, "Home folder", "Choose a folder", pick);
+    });
     ui.end_row();
 }
 

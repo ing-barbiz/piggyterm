@@ -1,0 +1,196 @@
+//! Shells of this PC.
+
+use std::io::{self, ErrorKind, Read, Write};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use alacritty_terminal::event::{OnResize, WindowSize};
+use alacritty_terminal::tty::{self, EventedPty, EventedReadWrite, Options, Pty};
+
+use crate::connection::{Halt, Port};
+use crate::platform;
+
+const IDLE: Duration = Duration::from_millis(5);
+/// The last output can come just after the end of the shell.
+const LAST_OUTPUT: Duration = Duration::from_millis(150);
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShellConfig {
+    /// The program and its arguments. Empty for the usual shell of the system.
+    pub command: String,
+    /// Where it starts. Empty for the home folder.
+    pub folder: String,
+}
+
+impl ShellConfig {
+    /// The name of the program, such as `powershell`.
+    pub fn default_name(&self) -> String {
+        let program = program(&self.command);
+        let name = program.rsplit(['/', '\\']).next().unwrap_or_default();
+        let name = name.strip_suffix(".exe").unwrap_or(name);
+        if name.is_empty() { "Shell".into() } else { name.into() }
+    }
+
+    pub fn summary(&self) -> String {
+        let name = if self.command.is_empty() { "Default shell".into() } else { self.default_name() };
+        if self.folder.is_empty() { name } else { format!("{name} · {}", self.folder) }
+    }
+
+    fn folder(&self) -> PathBuf {
+        let home = std::env::home_dir().unwrap_or_default();
+        match self.folder.strip_prefix('~') {
+            Some(rest) => home.join(rest.trim_start_matches(['/', '\\'])),
+            None => home.join(&self.folder),
+        }
+    }
+
+    pub fn open(&self) -> io::Result<Box<dyn Port>> {
+        let folder = self.folder();
+        if !folder.is_dir() {
+            return Err(stop(format!("The folder {} does not exist", folder.display())));
+        }
+        let options = Options {
+            shell: platform::shell_command(&self.command),
+            working_directory: Some(folder),
+            env: platform::shell_environment(),
+            ..Default::default()
+        };
+        // The real size follows right after opening.
+        let pty = tty::new(&options, window_size(80, 24), 0).map_err(|e| {
+            let name = if self.command.is_empty() { "the shell" } else { program(&self.command) };
+            stop(format!("Cannot start {name}: {e}"))
+        })?;
+        Ok(Box::new(ShellPort { pty, exited: None }))
+    }
+}
+
+/// The first word, which can be in quotes.
+fn program(command: &str) -> &str {
+    crate::ssh::config_file::words(command).next().unwrap_or_default()
+}
+
+/// Trying again would not help, and a shell that ended is not started again by itself.
+fn stop(message: impl Into<String>) -> io::Error {
+    Halt { message: message.into(), ask: None }.into()
+}
+
+fn window_size(columns: usize, lines: usize) -> WindowSize {
+    let cells = |n: usize| n.clamp(1, 1000) as u16;
+    WindowSize { num_cols: cells(columns), num_lines: cells(lines), cell_width: 1, cell_height: 1 }
+}
+
+/// Dropping it ends the shell.
+struct ShellPort {
+    pty: Pty,
+    exited: Option<Instant>,
+}
+
+impl Port for ShellPort {
+    fn resize(&mut self, columns: usize, lines: usize) {
+        self.pty.on_resize(window_size(columns, lines));
+    }
+}
+
+impl Read for ShellPort {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        // Systems tell in different ways that there is nothing to read, or that the shell ended.
+        if let Ok(n @ 1..) = self.pty.reader().read(buffer) {
+            return Ok(n);
+        }
+        match self.exited {
+            None => self.exited = self.pty.next_child_event().map(|_| Instant::now()),
+            Some(end) if end.elapsed() > LAST_OUTPUT => return Err(stop("The shell ended")),
+            Some(_) => {}
+        }
+        std::thread::sleep(IDLE);
+        Err(ErrorKind::TimedOut.into())
+    }
+}
+
+impl Write for ShellPort {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.exited.is_some() { Ok(bytes.len()) } else { self.pty.writer().write(bytes) }
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::connection::{Connection, RETRY_LOCAL, Status};
+    use crate::storage::tests::TempDir;
+    use crate::terminal::Terminal;
+    use std::sync::{Arc, Mutex};
+
+    fn wait(what: &str, terminal: &Mutex<Terminal>, condition: impl Fn(&str) -> bool) {
+        let start = Instant::now();
+        while !condition(&terminal.lock().unwrap().text()) {
+            let shown = terminal.lock().unwrap().text();
+            assert!(start.elapsed() < Duration::from_secs(20), "timed out: {what}\n{shown}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn start(config: ShellConfig) -> (Arc<Mutex<Terminal>>, Connection) {
+        let terminal = Arc::new(Mutex::new(Terminal::new(false)));
+        let connection = Connection::start(terminal.clone(), move || config.open(), RETRY_LOCAL, || {});
+        (terminal, connection)
+    }
+
+    #[test]
+    fn a_shell_runs_commands_and_ends() {
+        let dir = TempDir::new();
+        std::fs::create_dir_all(dir.0.join("lab")).unwrap();
+        let (command, sum) =
+            if cfg!(windows) { ("cmd.exe /q", "dir /b & set /a 40+2\r") } else { ("/bin/sh", "ls; echo $((40+2))\r") };
+        let folder = dir.0.to_string_lossy().into_owned();
+        let (terminal, connection) = start(ShellConfig { command: command.into(), folder });
+        wait("prompt", &terminal, |s| !s.trim().is_empty());
+        connection.send(sum.into());
+        wait("answer", &terminal, |s| s.contains("42") && s.lines().any(|l| l.trim() == "lab"));
+        connection.send(b"exit\r".to_vec());
+        let ended = Status::Stopped(Halt { message: "The shell ended".into(), ask: None });
+        wait("end", &terminal, |_| connection.status() == ended);
+    }
+
+    #[test]
+    fn the_usual_shell_starts() {
+        let (terminal, connection) = start(ShellConfig::default());
+        wait("prompt", &terminal, |s| !s.trim().is_empty());
+        assert_eq!(connection.status(), Status::Connected);
+        // Dropping the connection ends the worker, and the shell with it.
+        drop(connection);
+        wait("worker exit", &terminal, |_| Arc::strong_count(&terminal) == 1);
+    }
+
+    #[test]
+    fn what_cannot_start_says_why() {
+        let error = |command: &str, folder: &str| {
+            ShellConfig { command: command.into(), folder: folder.into() }.open().err().unwrap()
+        };
+        let missing = error("no-such-shell -l", "");
+        assert!(missing.to_string().starts_with("Cannot start no-such-shell: "), "{missing}");
+        assert!(Halt::of(&missing).is_some());
+        assert!(error("", "~/no-such-folder").to_string().ends_with("no-such-folder does not exist"));
+    }
+
+    #[test]
+    fn names_come_from_the_program() {
+        let name = |command: &str| ShellConfig { command: command.into(), ..Default::default() }.default_name();
+        assert_eq!(name(""), "Shell");
+        assert_eq!(name("cmd.exe /q"), "cmd");
+        assert_eq!(name(r#""C:\Program Files\Git\bin\bash.exe" -li"#), "bash");
+        assert_eq!(name("/bin/zsh -l"), "zsh");
+    }
+
+    #[test]
+    fn the_listed_shells_exist() {
+        let shells = platform::shells();
+        assert!(!shells.is_empty());
+        for (name, command) in shells {
+            assert!(!name.is_empty() && !program(&command).is_empty(), "{command}");
+        }
+    }
+}

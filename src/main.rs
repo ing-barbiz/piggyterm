@@ -13,6 +13,7 @@ mod rtt;
 mod search;
 mod serial;
 mod session;
+mod shell;
 mod ssh;
 mod storage;
 mod tcp;

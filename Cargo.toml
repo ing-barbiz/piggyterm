@@ -2,7 +2,7 @@
 name = "piggyterm"
 version = "0.6.0"
 edition = "2024"
-description = "A sleek dark terminal for SSH, serial, RTT and Modbus sessions"
+description = "A sleek dark terminal for SSH, serial, RTT, Modbus and local shell sessions"
 license = "MIT"
 
 [dependencies]

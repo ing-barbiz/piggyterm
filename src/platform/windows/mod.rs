@@ -3,11 +3,13 @@
 pub mod credentials;
 mod titlebar;
 
+use std::collections::HashMap;
 use std::io;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use alacritty_terminal::tty::Shell;
 use eframe::egui::Modifiers;
 use russh::keys::agent::client::AgentClient;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
@@ -58,6 +60,39 @@ pub fn local_time() -> (String, String) {
     };
     let date = format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay);
     (date, format!("{:02}:{:02}:{:02}.{:03}", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds))
+}
+
+/// The shells installed here: a name and the command that starts them.
+pub fn shells() -> Vec<(String, String)> {
+    let folder = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    let system = folder("WINDIR").unwrap_or_else(|| r"C:\Windows".into()).join("System32");
+    let programs = folder("ProgramFiles");
+    let mut shells = vec![
+        ("Windows PowerShell".to_owned(), "powershell.exe".to_owned()),
+        ("Command Prompt".into(), "cmd.exe".into()),
+    ];
+    if programs.as_ref().is_some_and(|dir| dir.join(r"PowerShell\7\pwsh.exe").is_file()) {
+        shells.insert(0, ("PowerShell 7".into(), "pwsh.exe".into()));
+    }
+    let git = [programs, folder("LOCALAPPDATA").map(|dir| dir.join("Programs"))];
+    let git = git.into_iter().flatten().map(|dir| dir.join(r"Git\bin\bash.exe")).find(|file| file.is_file());
+    if let Some(bash) = git {
+        shells.push(("Git Bash".into(), format!("\"{}\" -li", bash.display())));
+    }
+    if system.join("wsl.exe").is_file() {
+        shells.push(("WSL".into(), "wsl.exe".into()));
+    }
+    shells
+}
+
+/// What starts a shell. Windows splits the command by itself.
+pub fn shell_command(command: &str) -> Option<Shell> {
+    let command = if command.is_empty() { "powershell.exe" } else { command };
+    Some(Shell::new(command.to_owned(), Vec::new()))
+}
+
+pub fn shell_environment() -> HashMap<String, String> {
+    HashMap::from([("COLORTERM".into(), "truecolor".into())])
 }
 
 /// The library of the installed SEGGER software.

@@ -1,9 +1,11 @@
 //! What macOS and Linux have in common.
 
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use alacritty_terminal::tty::Shell;
 use eframe::egui::{SystemTheme, ViewportCommand};
 use russh::keys::agent::client::AgentClient;
 
@@ -46,6 +48,42 @@ pub(super) fn jlink_library_in(root: &str, file: &str) -> Option<PathBuf> {
     let dirs = std::fs::read_dir(root).ok()?.filter_map(|e| Some(e.ok()?.path().join(file)));
     // The folder names end with the version.
     dirs.filter(|p| p.is_file()).max()
+}
+
+/// The shells installed here: a name and the command that starts them.
+pub fn shells() -> Vec<(String, String)> {
+    let listed = std::fs::read_to_string("/etc/shells").unwrap_or_default();
+    let mut shells: Vec<(String, String)> = Vec::new();
+    for path in listed.lines().map(str::trim).filter(|l| l.starts_with('/') && Path::new(l).is_file()) {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        // The same shell is often in two folders.
+        if !shells.iter().any(|(n, _)| n == name) {
+            // On macOS, only a login shell knows where the installed programs are.
+            let login = if cfg!(target_os = "macos") { " -l" } else { "" };
+            shells.push((name.to_owned(), format!("{path}{login}")));
+        }
+    }
+    if shells.is_empty() {
+        shells.push(("sh".into(), "/bin/sh".into()));
+    }
+    shells
+}
+
+/// What starts a shell. `None` is the one of the user.
+pub fn shell_command(command: &str) -> Option<Shell> {
+    let mut words = crate::ssh::config_file::words(command).map(str::to_owned);
+    Some(Shell::new(words.next()?, words.collect()))
+}
+
+pub fn shell_environment() -> HashMap<String, String> {
+    let mut environment =
+        HashMap::from([("TERM".into(), "xterm-256color".into()), ("COLORTERM".into(), "truecolor".into())]);
+    // Apps of macOS have no language, and without one the shells show only ASCII.
+    let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    if cfg!(target_os = "macos") && !["LC_ALL", "LC_CTYPE", "LANG"].into_iter().any(set) {
+        environment.insert("LC_CTYPE".into(), "UTF-8".into());
+    }
+    environment
 }
 
 /// The SSH agents that are running.

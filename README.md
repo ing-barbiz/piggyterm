@@ -3,7 +3,7 @@
 
 # piggyterm
 
-A sleek dark terminal for SSH, serial, RTT and Modbus sessions on Windows, macOS and Linux.
+A sleek dark terminal for SSH, serial, RTT, Modbus and local shell sessions on Windows, macOS and Linux.
 
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-3DA639?style=flat-square"></a>
   <a href="https://www.rust-lang.org"><img alt="Made with Rust" src="https://img.shields.io/badge/made_with-Rust-CE422B?style=flat-square&logo=rust&logoColor=white"></a>
@@ -54,7 +54,7 @@ On macOS, `cargo run --release` is enough, and `sh tools/macos-app.sh` makes the
 
 A collection is a group of sessions. New sessions go to **Drafts** unless you pick a collection; drag them to move them.
 
-The switch of a collection connects all its sessions when it goes on **Auto**, and disconnects them all when it goes off. On Auto they also connect when piggyterm starts, and stay connected in the background when you close their tab.
+The switch of a collection connects all its sessions when it goes on **Auto**, and disconnects them all when it goes off. On Auto they also connect when piggyterm starts, and stay connected in the background when you close their tab. [Local shells](#local-shells) are left alone.
 
 Some sessions cannot be connected together: those on the same serial port, those on the same probe, and all those over J-Link. For these:
 
@@ -139,6 +139,17 @@ format = "uint16"           # uint16, int16, binary, uint32, int32, float32
 word_order = "high_first"   # high_first, low_first
 ```
 
+Local shells look like this:
+
+```toml
+[[session]]
+type = "shell"
+name = "local"
+# Optional. Without them, the default shell in the home folder:
+command = "cmd.exe"
+folder = "~/repos"
+```
+
 Which collections are on Auto is stored in `%APPDATA%\piggyterm\settings.toml`, not in the shared files.
 
 ## Tabs
@@ -181,6 +192,14 @@ usb_interface = 1           # for devices with several ports
 - **Servers** must be confirmed the first time, unless OpenSSH already knows them. Confirmed ones are in `%APPDATA%\piggyterm\known_hosts`; `~/.ssh` is only read. If the key of a server changes, piggyterm refuses to connect until its old line is removed.
 - When the connection drops, piggyterm tries again after 1 second, then more slowly up to every 30 seconds. It stops when the login is refused or the shell ends.
 
+## Local shells
+
+A **Shell** session opens a shell of this PC. The list beside **Command** has the ones installed, such as PowerShell, Command Prompt, Git Bash and WSL on Windows, or those of `/etc/shells` on macOS and Linux. Any other program for the terminal works too, with its arguments. Put quotes around a path with spaces.
+
+- The default shell is Windows PowerShell on Windows, and the one of your user on macOS and Linux.
+- A shell starts only when you connect it. **Auto** never starts one, so a collection changed by someone else cannot run programs on your PC by itself. Check the command of a session you did not write before you connect it.
+- Closing the tab, or piggyterm, ends the shell and what runs in it.
+
 ## Sending
 
 This applies to serial and RTT sessions.
@@ -199,7 +218,7 @@ A Modbus session is a client. It reads one block of registers at regular interva
 
 ## Find
 
-**Find**, at the bottom right or with Ctrl+F, searches everything the terminal still holds, up to about 20,000 rows back. The small bar next to it shows how full that history is; when it is full, new output replaces the oldest rows. In a Modbus session it searches the traffic. In SSH sessions Ctrl+F goes to the remote program, so use Ctrl+Shift+F.
+**Find**, at the bottom right or with Ctrl+F, searches everything the terminal still holds, up to about 20,000 rows back. The small bar next to it shows how full that history is; when it is full, new output replaces the oldest rows. In a Modbus session it searches the traffic. In SSH and Shell sessions Ctrl+F goes to the program, so use Ctrl+Shift+F.
 
 - Enter goes to older matches, Shift+Enter to newer ones, and Escape closes the search. The match stays selected, ready to be copied.
 - **.\*** turns on regular expressions, such as `^\[E\].*sensor \d+` or `failed$`.
@@ -223,7 +242,7 @@ Firmware that uses `SEGGER_RTT_SetTerminal` or `SEGGER_RTT_TerminalOut` splits o
 
 ## Time of each line
 
-**Time**, at the bottom right, shows beside each line when its first character came, on the clock of this PC. It is off until you turn it on, for one session at a time, and SSH sessions do not have it. Lines that came before you turned it on have their time too. The times are not part of the text, so copying and searching work as before. The choice is stored in `settings.toml`, not in the shared files.
+**Time**, at the bottom right, shows beside each line when its first character came, on the clock of this PC. It is off until you turn it on, for one session at a time, and SSH and Shell sessions do not have it. Lines that came before you turned it on have their time too. The times are not part of the text, so copying and searching work as before. The choice is stored in `settings.toml`, not in the shared files.
 
 ## Logs
 
@@ -237,7 +256,7 @@ Logs are in `%APPDATA%\piggyterm\logs\<collection>`, with one file per session a
 |---|---|
 | Ctrl+Shift+T | New session |
 | Ctrl+Shift+W | Close tab, and disconnect unless its collection is on Auto |
-| Ctrl+F | Find in the output, except in SSH sessions |
+| Ctrl+F | Find in the output, except in SSH and Shell sessions |
 | Ctrl+Shift+F | Find in the output, in all sessions |
 | Ctrl+Tab | Next tab of the section |
 | Ctrl+Plus / Minus / 0 | Larger, smaller or normal text in the terminals |
