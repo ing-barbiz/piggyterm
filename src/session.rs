@@ -95,12 +95,6 @@ impl SessionConfig {
         matches!(self, Self::Ssh(_) | Self::Shell(_))
     }
 
-    /// Whether Auto connects it. Shells of this PC wait for the user, because a collection that
-    /// others can change must not run programs here.
-    pub fn follows_auto(&self) -> bool {
-        !matches!(self, Self::Shell(_))
-    }
-
     pub fn lf_is_newline(&self) -> bool {
         match self {
             Self::Ssh(_) | Self::Shell(_) => false,

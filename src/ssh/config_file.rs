@@ -106,7 +106,7 @@ pub fn expand(path: &str, dir: &Path) -> PathBuf {
 }
 
 /// Words separated by spaces, with optional quotes.
-pub fn words(text: &str) -> impl Iterator<Item = &str> {
+fn words(text: &str) -> impl Iterator<Item = &str> {
     let mut rest = text;
     std::iter::from_fn(move || {
         rest = rest.trim_start();

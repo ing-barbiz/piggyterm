@@ -54,7 +54,7 @@ On macOS, `cargo run --release` is enough, and `sh tools/macos-app.sh` makes the
 
 A collection is a group of sessions. New sessions go to **Drafts** unless you pick a collection; drag them to move them.
 
-The switch of a collection connects all its sessions when it goes on **Auto**, and disconnects them all when it goes off. On Auto they also connect when piggyterm starts, and stay connected in the background when you close their tab. [Local shells](#local-shells) are left alone.
+The switch of a collection connects all its sessions when it goes on **Auto**, and disconnects them all when it goes off. On Auto they also connect when piggyterm starts, and stay connected in the background when you close their tab.
 
 Some sessions cannot be connected together: those on the same serial port, those on the same probe, and all those over J-Link. For these:
 
@@ -146,7 +146,7 @@ Local shells look like this:
 type = "shell"
 name = "local"
 # Optional. Without them, the default shell in the home folder:
-command = "cmd.exe"
+shell = "git_bash"      # powershell, pwsh, cmd, git_bash, wsl; on macOS and Linux a name such as zsh
 folder = "~/repos"
 ```
 
@@ -194,11 +194,11 @@ usb_interface = 1           # for devices with several ports
 
 ## Local shells
 
-A **Shell** session opens a shell of this PC. The list beside **Command** has the ones installed, such as PowerShell, Command Prompt, Git Bash and WSL on Windows, or those of `/etc/shells` on macOS and Linux. Any other program for the terminal works too, with its arguments. Put quotes around a path with spaces.
+A **Shell** session opens a shell of this PC, chosen among the installed ones: PowerShell, Command Prompt, Git Bash and WSL on Windows, or those of `/etc/shells` on macOS and Linux. The default one is Windows PowerShell on Windows, and the one of your user on macOS and Linux.
 
-- The default shell is Windows PowerShell on Windows, and the one of your user on macOS and Linux.
-- A shell starts only when you connect it. **Auto** never starts one, so a collection changed by someone else cannot run programs on your PC by itself. Check the command of a session you did not write before you connect it.
-- Closing the tab, or piggyterm, ends the shell and what runs in it.
+- A collection can only name one of these shells, not a command, so one changed by someone else cannot run commands on your PC.
+- When the shell ends, for example with `exit`, **Connect** starts a new one.
+- Disconnecting ends the shell and what runs in it. So does closing its tab, unless the collection is on Auto.
 
 ## Sending
 

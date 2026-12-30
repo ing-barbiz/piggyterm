@@ -16,6 +16,7 @@ use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 
 pub use titlebar::darken;
 
+use crate::shell::Installed;
 use crate::ssh::Agent;
 
 /// The keys of the shortcuts, which leave Ctrl alone to the terminal.
@@ -62,33 +63,34 @@ pub fn local_time() -> (String, String) {
     (date, format!("{:02}:{:02}:{:02}.{:03}", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds))
 }
 
-/// The shells installed here: a name and the command that starts them.
-pub fn shells() -> Vec<(String, String)> {
+/// The shells installed here.
+pub fn shells() -> Vec<Installed> {
     let folder = |name: &str| std::env::var_os(name).map(PathBuf::from);
     let system = folder("WINDIR").unwrap_or_else(|| r"C:\Windows".into()).join("System32");
     let programs = folder("ProgramFiles");
-    let mut shells = vec![
-        ("Windows PowerShell".to_owned(), "powershell.exe".to_owned()),
-        ("Command Prompt".into(), "cmd.exe".into()),
+    let user = folder("LOCALAPPDATA").map(|dir| dir.join("Programs"));
+    let git = |dir: &Option<PathBuf>| Some(dir.as_ref()?.join(r"Git\bin\bash.exe"));
+    let git = [git(&programs), git(&user)].into_iter().flatten().find(|file| file.is_file());
+    let all = [
+        ("powershell", "Windows PowerShell", Some(system.join(r"WindowsPowerShell\v1.0\powershell.exe")), ""),
+        ("pwsh", "PowerShell 7", programs.map(|dir| dir.join(r"PowerShell\7\pwsh.exe")), ""),
+        ("cmd", "Command Prompt", Some(system.join("cmd.exe")), ""),
+        ("git_bash", "Git Bash", git, "-li"),
+        ("wsl", "WSL", Some(system.join("wsl.exe")), ""),
     ];
-    if programs.as_ref().is_some_and(|dir| dir.join(r"PowerShell\7\pwsh.exe").is_file()) {
-        shells.insert(0, ("PowerShell 7".into(), "pwsh.exe".into()));
-    }
-    let git = [programs, folder("LOCALAPPDATA").map(|dir| dir.join("Programs"))];
-    let git = git.into_iter().flatten().map(|dir| dir.join(r"Git\bin\bash.exe")).find(|file| file.is_file());
-    if let Some(bash) = git {
-        shells.push(("Git Bash".into(), format!("\"{}\" -li", bash.display())));
-    }
-    if system.join("wsl.exe").is_file() {
-        shells.push(("WSL".into(), "wsl.exe".into()));
-    }
-    shells
+    let found = all.into_iter().filter_map(|(id, name, file, argument)| {
+        let file = file.filter(|file| file.is_file())?;
+        let arguments = Some(argument.to_owned()).filter(|a| !a.is_empty()).into_iter().collect();
+        // The quotes are for the spaces, as Windows splits the line by itself.
+        let program = Shell::new(format!("\"{}\"", file.display()), arguments);
+        Some(Installed { id: id.into(), name: name.into(), program })
+    });
+    found.collect()
 }
 
-/// What starts a shell. Windows splits the command by itself.
-pub fn shell_command(command: &str) -> Option<Shell> {
-    let command = if command.is_empty() { "powershell.exe" } else { command };
-    Some(Shell::new(command.to_owned(), Vec::new()))
+/// The shell of sessions that do not choose one.
+pub fn default_shell() -> Option<Shell> {
+    shells().into_iter().find(|s| s.id == "powershell").map(|s| s.program)
 }
 
 pub fn shell_environment() -> HashMap<String, String> {

@@ -56,7 +56,7 @@ enum FileSession {
 struct FileShell {
     name: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    command: String,
+    shell: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     folder: String,
 }
@@ -377,8 +377,8 @@ impl From<&SavedSession> for FileSession {
             SessionConfig::Rtt(c) => return Self::Rtt(FileRtt::new(session.name.clone(), c)),
             SessionConfig::Modbus(c) => return Self::Modbus(FileModbus::new(session.name.clone(), c)),
             SessionConfig::Shell(c) => {
-                let (command, folder) = (c.command.clone(), c.folder.clone());
-                return Self::Shell(FileShell { name: session.name.clone(), command, folder });
+                let (shell, folder) = (c.shell.clone(), c.folder.clone());
+                return Self::Shell(FileShell { name: session.name.clone(), shell, folder });
             }
         };
         Self::Serial(FileSerial {
@@ -410,7 +410,7 @@ impl TryFrom<FileSession> for SavedSession {
             FileSession::Rtt(s) => return s.try_into(),
             FileSession::Modbus(s) => return s.try_into(),
             FileSession::Shell(s) => {
-                let config = ShellConfig { command: s.command, folder: s.folder };
+                let config = ShellConfig { shell: s.shell, folder: s.folder };
                 return Ok(Self { name: s.name, config: SessionConfig::Shell(config) });
             }
         };
@@ -663,8 +663,7 @@ pub mod tests {
 
     #[test]
     fn shells_round_trip() {
-        let command = r#""C:\Program Files\Git\bin\bash.exe" -li"#.to_owned();
-        let custom = ShellConfig { command, folder: "~/repos".into() };
+        let custom = ShellConfig { shell: "git_bash".into(), folder: "~/repos".into() };
         let sessions = [ShellConfig::default(), custom]
             .map(|c| SavedSession { name: "local".into(), config: SessionConfig::Shell(c) });
         let text = serialize(sessions.iter());

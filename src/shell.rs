@@ -14,26 +14,31 @@ const IDLE: Duration = Duration::from_millis(5);
 /// The last output can come just after the end of the shell.
 const LAST_OUTPUT: Duration = Duration::from_millis(150);
 
+/// A shell found on this PC.
+pub struct Installed {
+    /// How collections call it.
+    pub id: String,
+    pub name: String,
+    pub program: tty::Shell,
+}
+
+/// Collections can be shared, so this names one of the installed shells and never a program to run.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ShellConfig {
-    /// The program and its arguments. Empty for the usual shell of the system.
-    pub command: String,
+    /// The `id` of an installed one. Empty for the usual shell of the system.
+    pub shell: String,
     /// Where it starts. Empty for the home folder.
     pub folder: String,
 }
 
 impl ShellConfig {
-    /// The name of the program, such as `powershell`.
     pub fn default_name(&self) -> String {
-        let program = program(&self.command);
-        let name = program.rsplit(['/', '\\']).next().unwrap_or_default();
-        let name = name.strip_suffix(".exe").unwrap_or(name);
-        if name.is_empty() { "Shell".into() } else { name.into() }
+        if self.shell.is_empty() { "Shell".into() } else { self.shell.clone() }
     }
 
     pub fn summary(&self) -> String {
-        let name = if self.command.is_empty() { "Default shell".into() } else { self.default_name() };
-        if self.folder.is_empty() { name } else { format!("{name} · {}", self.folder) }
+        let name = if self.shell.is_empty() { "Default shell" } else { &self.shell };
+        if self.folder.is_empty() { name.into() } else { format!("{name} · {}", self.folder) }
     }
 
     fn folder(&self) -> PathBuf {
@@ -45,28 +50,27 @@ impl ShellConfig {
     }
 
     pub fn open(&self) -> io::Result<Box<dyn Port>> {
+        let shell = if self.shell.is_empty() {
+            platform::default_shell()
+        } else {
+            let found = platform::shells().into_iter().find(|s| s.id == self.shell);
+            Some(found.ok_or_else(|| stop(format!("The shell {} is not installed", self.shell)))?.program)
+        };
         let folder = self.folder();
         if !folder.is_dir() {
             return Err(stop(format!("The folder {} does not exist", folder.display())));
         }
         let options = Options {
-            shell: platform::shell_command(&self.command),
+            shell,
             working_directory: Some(folder),
             env: platform::shell_environment(),
             ..Default::default()
         };
         // The real size follows right after opening.
-        let pty = tty::new(&options, window_size(80, 24), 0).map_err(|e| {
-            let name = if self.command.is_empty() { "the shell" } else { program(&self.command) };
-            stop(format!("Cannot start {name}: {e}"))
-        })?;
+        let pty =
+            tty::new(&options, window_size(80, 24), 0).map_err(|e| stop(format!("Cannot start the shell: {e}")))?;
         Ok(Box::new(ShellPort { pty, exited: None }))
     }
-}
-
-/// The first word, which can be in quotes.
-fn program(command: &str) -> &str {
-    crate::ssh::config_file::words(command).next().unwrap_or_default()
 }
 
 /// Trying again would not help, and a shell that ended is not started again by itself.
@@ -143,10 +147,10 @@ mod tests {
     fn a_shell_runs_commands_and_ends() {
         let dir = TempDir::new();
         std::fs::create_dir_all(dir.0.join("lab")).unwrap();
-        let (command, sum) =
-            if cfg!(windows) { ("cmd.exe /q", "dir /b & set /a 40+2\r") } else { ("/bin/sh", "ls; echo $((40+2))\r") };
+        let (shell, sum) =
+            if cfg!(windows) { ("cmd", "dir /b & set /a 40+2\r") } else { ("sh", "ls; echo $((40+2))\r") };
         let folder = dir.0.to_string_lossy().into_owned();
-        let (terminal, connection) = start(ShellConfig { command: command.into(), folder });
+        let (terminal, connection) = start(ShellConfig { shell: shell.into(), folder });
         wait("prompt", &terminal, |s| !s.trim().is_empty());
         connection.send(sum.into());
         wait("answer", &terminal, |s| s.contains("42") && s.lines().any(|l| l.trim() == "lab"));
@@ -167,30 +171,27 @@ mod tests {
 
     #[test]
     fn what_cannot_start_says_why() {
-        let error = |command: &str, folder: &str| {
-            ShellConfig { command: command.into(), folder: folder.into() }.open().err().unwrap()
+        let error = |shell: &str, folder: &str| {
+            ShellConfig { shell: shell.into(), folder: folder.into() }.open().err().unwrap()
         };
-        let missing = error("no-such-shell -l", "");
-        assert!(missing.to_string().starts_with("Cannot start no-such-shell: "), "{missing}");
-        assert!(Halt::of(&missing).is_some());
         assert!(error("", "~/no-such-folder").to_string().ends_with("no-such-folder does not exist"));
+        // Only the names of installed shells work, not programs.
+        for shell in ["no-such-shell", "cmd.exe", "/bin/sh", "cmd /c dir", "sh -c ls"] {
+            let error = error(shell, "");
+            assert_eq!(error.to_string(), format!("The shell {shell} is not installed"));
+            assert!(Halt::of(&error).is_some());
+        }
     }
 
+    /// WSL needs a distribution, which is not on every PC.
     #[test]
-    fn names_come_from_the_program() {
-        let name = |command: &str| ShellConfig { command: command.into(), ..Default::default() }.default_name();
-        assert_eq!(name(""), "Shell");
-        assert_eq!(name("cmd.exe /q"), "cmd");
-        assert_eq!(name(r#""C:\Program Files\Git\bin\bash.exe" -li"#), "bash");
-        assert_eq!(name("/bin/zsh -l"), "zsh");
-    }
-
-    #[test]
-    fn the_listed_shells_exist() {
-        let shells = platform::shells();
-        assert!(!shells.is_empty());
-        for (name, command) in shells {
-            assert!(!name.is_empty() && !program(&command).is_empty(), "{command}");
+    #[ignore]
+    fn every_installed_shell_starts() {
+        for shell in platform::shells() {
+            let (terminal, connection) = start(ShellConfig { shell: shell.id, ..Default::default() });
+            wait(&shell.name, &terminal, |s| !s.trim().is_empty());
+            std::thread::sleep(Duration::from_secs(3));
+            println!("{}: {:?}\n{}\n", shell.name, connection.status(), terminal.lock().unwrap().text().trim());
         }
     }
 }

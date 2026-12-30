@@ -696,8 +696,7 @@ impl App {
             let idle = group.sessions.iter().filter(|s| !s.is_live()).map(|s| s.id).collect::<Vec<_>>();
             idle.into_iter().for_each(|id| self.connect_if_free(id));
         } else {
-            let sessions = group.sessions.iter_mut().filter(|s| s.saved.config.follows_auto());
-            sessions.for_each(|s| s.connection = None);
+            group.sessions.iter_mut().for_each(|s| s.connection = None);
         }
         self.save_active();
     }
@@ -723,8 +722,7 @@ impl App {
 
     /// Connects on behalf of Auto, which never takes the hardware from another session.
     fn connect_if_free(&mut self, id: Id) {
-        let follows = self.session(id).is_some_and(|s| s.saved.config.follows_auto());
-        if follows && self.rivals(id).is_empty() {
+        if self.rivals(id).is_empty() {
             self.connect(id);
         }
     }
@@ -871,9 +869,10 @@ impl App {
 
     /// Closes a tab. Sessions of an active collection stay connected in the background.
     fn close(&mut self, id: Id) {
-        let active = self.group_of(id).is_some_and(|g| g.active);
-        if let Some(session) = self.session(id).filter(|s| !active || !s.saved.config.follows_auto()) {
-            session.connection = None;
+        if !self.group_of(id).is_some_and(|g| g.active) {
+            if let Some(session) = self.session(id) {
+                session.connection = None;
+            }
         }
         self.focus_terminal |= self.current() == Some(id);
         self.layout.close(id);
@@ -1282,7 +1281,7 @@ impl App {
                             close = Some(*id);
                         }
                     });
-                    let hint = if group.active && session.saved.config.follows_auto() {
+                    let hint = if group.active {
                         format!("Close, and stay connected ({SHORTCUT_NAME}W)")
                     } else {
                         format!("Close and disconnect ({SHORTCUT_NAME}W)")
@@ -2033,28 +2032,23 @@ mod tests {
     }
 
     #[test]
-    fn auto_leaves_shells_alone() {
+    fn auto_starts_shells_but_not_again_after_their_end() {
         let dir = TempDir::new();
-        let mut first = app(&dir.0);
-        let bench = collection(&mut first, "Test bench");
+        let mut app = app(&dir.0);
+        let bench = collection(&mut app, "Test bench");
         let config = SessionConfig::Shell(crate::shell::ShellConfig::default());
-        let id = first.add_session(bench, SavedSession { name: "local".into(), config });
-        first.save(bench);
-        first.set_active(bench, true);
-        assert!(first.session(id).unwrap().connection.is_none());
-        // Not even after a restart, or when the file changes.
-        let second = app(&dir.0);
-        assert!(second.groups[0].active && second.groups[0].sessions[0].connection.is_none());
-
-        // Turning Auto off does not end a shell in use, and closing its tab does.
-        connect_echo(&mut first, id);
-        first.open(id);
-        first.set_active(bench, false);
-        assert_eq!(first.session(id).unwrap().status(), Status::Connected);
-        first.set_active(bench, true);
-        assert_eq!(first.session(id).unwrap().status(), Status::Connected);
-        first.close(id);
-        assert_eq!(first.session(id).unwrap().status(), Status::Disconnected);
+        let id = app.add_session(bench, SavedSession { name: "local".into(), config });
+        app.save(bench);
+        app.set_active(bench, true);
+        wait("start", || app.session(id).unwrap().status() == Status::Connected);
+        app.session(id).unwrap().connection.as_ref().unwrap().send(b"exit\r".to_vec());
+        let start = Instant::now();
+        while app.session(id).unwrap().is_live() {
+            assert!(start.elapsed() < Duration::from_secs(20), "the shell does not end");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        app.sync_from_disk();
+        assert!(!app.session(id).unwrap().is_live());
     }
 
     #[test]

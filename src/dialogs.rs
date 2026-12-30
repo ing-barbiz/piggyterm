@@ -8,7 +8,7 @@ use crate::platform;
 use crate::rtt::{self, Link, ProbeInfo, RttConfig, Search};
 use crate::serial::{self, SerialConfig};
 use crate::session::{SavedSession, SessionConfig};
-use crate::shell::ShellConfig;
+use crate::shell::{self, ShellConfig};
 use crate::ssh::config_file::Host;
 use crate::ssh::{self, Auth, SshConfig};
 use crate::storage;
@@ -74,6 +74,7 @@ pub struct SessionForm {
     rtt: RttConfig,
     modbus: ModbusConfig,
     shell: ShellConfig,
+    shells: Vec<shell::Installed>,
     ports: Vec<serial::PortInfo>,
     probes: Option<Probes>,
     search: TargetSearch,
@@ -98,6 +99,7 @@ impl SessionForm {
             serial: SerialConfig { port, ..Default::default() },
             rtt: RttConfig::default(),
             shell: ShellConfig::default(),
+            shells: platform::shells(),
             ports,
             probes: None,
             search: TargetSearch::default(),
@@ -151,7 +153,7 @@ impl SessionForm {
                 SessionConfig::Modbus(c)
             }
             Kind::Shell => SessionConfig::Shell(ShellConfig {
-                command: self.shell.command.trim().to_owned(),
+                shell: self.shell.shell.clone(),
                 folder: self.shell.folder.trim().to_owned(),
             }),
         };
@@ -399,9 +401,9 @@ fn session_fields(ui: &mut egui::Ui, form: &mut SessionForm, groups: &[(Id, Stri
             return;
         }
         Kind::Shell => {
-            grid("shell-form").show(ui, |ui| shell_fields(ui, &mut form.shell));
+            grid("shell-form").show(ui, |ui| shell_fields(ui, &mut form.shell, &form.shells));
             ui.add_space(6.0);
-            let note = "Runs on this PC. It starts only when you connect it, even in a collection on Auto.";
+            let note = "Runs on this PC.";
             ui.label(RichText::new(note).small().color(theme::MUTED));
             return;
         }
@@ -463,18 +465,18 @@ fn ssh_fields(ui: &mut egui::Ui, form: &mut SessionForm) {
     ui.end_row();
 }
 
-fn shell_fields(ui: &mut egui::Ui, config: &mut ShellConfig) {
-    field(ui, "Command", |ui| {
-        text_or_list(ui, &mut config.command, "Default shell", "Shells on this PC", |ui, text| {
-            if ui.button("Default shell").clicked() {
-                text.clear();
-            }
-            for (name, command) in platform::shells() {
-                if ui.button(name).clicked() {
-                    *text = command;
-                }
-            }
-        });
+fn shell_fields(ui: &mut egui::Ui, config: &mut ShellConfig, installed: &[shell::Installed]) {
+    let mut options = vec![(String::new(), "Default shell".to_owned())];
+    options.extend(installed.iter().map(|s| (s.id.clone(), s.name.clone())));
+    // A collection can come from another PC.
+    if !options.iter().any(|(id, _)| *id == config.shell) {
+        options.push((config.shell.clone(), format!("{} (missing)", config.shell)));
+    }
+    field(ui, "Shell", |ui| {
+        let mut picked = options.iter().position(|(id, _)| *id == config.shell).unwrap_or(0);
+        let names: Vec<_> = options.iter().map(|(_, name)| name.clone()).enumerate().collect();
+        choice(ui, "shell", &mut picked, &names);
+        config.shell = options.swap_remove(picked).0;
     });
     field(ui, "Start in", |ui| {
         let pick = || rfd::FileDialog::new().pick_folder();

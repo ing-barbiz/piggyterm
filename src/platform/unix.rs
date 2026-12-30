@@ -9,6 +9,7 @@ use alacritty_terminal::tty::Shell;
 use eframe::egui::{SystemTheme, ViewportCommand};
 use russh::keys::agent::client::AgentClient;
 
+use crate::shell::Installed;
 use crate::ssh::Agent;
 
 pub const AGENT_NOTE: &str = "Uses the keys in the SSH agent.";
@@ -50,29 +51,26 @@ pub(super) fn jlink_library_in(root: &str, file: &str) -> Option<PathBuf> {
     dirs.filter(|p| p.is_file()).max()
 }
 
-/// The shells installed here: a name and the command that starts them.
-pub fn shells() -> Vec<(String, String)> {
+/// The shells installed here.
+pub fn shells() -> Vec<Installed> {
     let listed = std::fs::read_to_string("/etc/shells").unwrap_or_default();
-    let mut shells: Vec<(String, String)> = Vec::new();
-    for path in listed.lines().map(str::trim).filter(|l| l.starts_with('/') && Path::new(l).is_file()) {
+    let mut shells: Vec<Installed> = Vec::new();
+    for path in listed.lines().map(str::trim).chain(["/bin/sh"]) {
         let name = path.rsplit('/').next().unwrap_or(path);
         // The same shell is often in two folders.
-        if !shells.iter().any(|(n, _)| n == name) {
+        if path.starts_with('/') && Path::new(path).is_file() && !shells.iter().any(|s| s.id == name) {
             // On macOS, only a login shell knows where the installed programs are.
-            let login = if cfg!(target_os = "macos") { " -l" } else { "" };
-            shells.push((name.to_owned(), format!("{path}{login}")));
+            let arguments = if cfg!(target_os = "macos") { vec!["-l".into()] } else { Vec::new() };
+            let program = Shell::new(path.to_owned(), arguments);
+            shells.push(Installed { id: name.into(), name: name.into(), program });
         }
-    }
-    if shells.is_empty() {
-        shells.push(("sh".into(), "/bin/sh".into()));
     }
     shells
 }
 
-/// What starts a shell. `None` is the one of the user.
-pub fn shell_command(command: &str) -> Option<Shell> {
-    let mut words = crate::ssh::config_file::words(command).map(str::to_owned);
-    Some(Shell::new(words.next()?, words.collect()))
+/// The shell of sessions that do not choose one. `None` is the one of the user.
+pub fn default_shell() -> Option<Shell> {
+    None
 }
 
 pub fn shell_environment() -> HashMap<String, String> {
