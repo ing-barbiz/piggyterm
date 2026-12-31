@@ -212,7 +212,8 @@ pub fn open(config: &RttConfig) -> Result<Box<dyn Port>, String> {
     let name = CString::new(target).map_err(|_| "The target name is not valid")?;
     // SAFETY: valid C string. An unknown target would show a window when connecting.
     if unsafe { (dll.device_index)(name.as_ptr()) } < 0 {
-        return Err(format!("The J-Link software does not know the target {target}"));
+        let names = super::suggestion(&targets(), target);
+        return Err(format!("The J-Link software does not know the target {target}{names}"));
     }
 
     // From here on, dropping the port closes the probe.
@@ -360,5 +361,7 @@ mod tests {
         println!("{} targets, probes: {:?}", targets.len(), probes());
         assert!(targets.iter().any(|t| t == "nRF52840_xxAA"));
         assert!(targets.iter().any(|t| t == "STM32F407VG"));
+        // Other probes call it nRF54L15.
+        assert!(super::super::suggestion(&targets, "nRF54L15").contains("nRF54L15_M33"));
     }
 }

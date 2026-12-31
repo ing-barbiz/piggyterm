@@ -304,8 +304,12 @@ impl App {
                 }
                 self.open(session);
             }
-            Some("rtt" | "target") => {
+            Some("rtt" | "target" | "other-target") => {
                 let mut form = SessionForm::new(bench);
+                let mut rtt = rtt;
+                if let (Some("other-target"), SessionConfig::Rtt(config)) = (mode, &mut rtt.config) {
+                    config.target = "nRF54L15".into();
+                }
                 form.fill(rtt);
                 self.dialog = Some(Dialog::Session(form));
                 if mode == Some("target") {
@@ -2736,6 +2740,27 @@ mod tests {
         let SessionConfig::Rtt(config) = form.session().config else { panic!() };
         let targets = crate::rtt::targets(crate::rtt::Link::Probe, || ()).unwrap();
         assert_eq!(config.target, crate::rtt::matching(targets, "stm32")[300]);
+    }
+
+    #[test]
+    fn a_target_of_another_connection_leads_to_the_similar_ones() {
+        use crate::rtt::{Link, RttConfig, targets};
+        let mut h = Harness::new();
+        let mut form = SessionForm::new(h.app.drafts());
+        // The name that J-Link has for nRF54L15.
+        let config = RttConfig { link: Link::Probe, target: "nRF54L15_M33".into(), ..Default::default() };
+        form.fill(SavedSession { name: "board".into(), config: SessionConfig::Rtt(config) });
+        h.app.dialog = Some(Dialog::Session(form));
+        wait("the targets", || targets(Link::Probe, || ()).is_some());
+        h.frame(vec![]);
+        h.frame(vec![]);
+        h.click(egui::pos2(385.0, 298.0));
+        assert!(egui::Popup::is_id_open(&h.app.ctx, crate::dialogs::target_list_id()));
+        h.key(Key::Enter, Modifiers::NONE);
+        h.frame(vec![]);
+        let Some(Dialog::Session(form)) = &h.app.dialog else { panic!() };
+        let SessionConfig::Rtt(config) = form.session().config else { panic!() };
+        assert_eq!(config.target, "nRF54L15");
     }
 
     #[test]

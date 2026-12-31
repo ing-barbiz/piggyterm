@@ -232,6 +232,21 @@ pub fn matching<'a>(targets: &'a [String], text: &str) -> Vec<&'a str> {
     if found.is_empty() { shortened(targets, &words.concat()) } else { found.into_iter().map(|(.., t)| t).collect() }
 }
 
+/// False when the target comes from the list of another link, which can have another name for it.
+pub fn is_listed(targets: &[String], target: &str) -> bool {
+    targets.is_empty() || target.is_empty() || targets.iter().any(|t| t.eq_ignore_ascii_case(target))
+}
+
+/// The names to use in place of one that is not in the list, for the end of an error.
+fn suggestion(targets: &[String], target: &str) -> String {
+    match &matching(targets, target)[..] {
+        [] => String::new(),
+        [name] => format!(". Edit the session and choose {name}"),
+        [first, second] => format!(". Edit the session and choose {first} or {second}"),
+        [first, second, ..] => format!(". Edit the session and choose one such as {first} or {second}"),
+    }
+}
+
 fn plain(text: &str) -> String {
     text.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect()
 }
@@ -285,6 +300,18 @@ mod tests {
         for text in ["nrf52840xxaa", "nRF52840-xxAA", "nrf-52840"] {
             assert_eq!(matching(&targets, text), ["nRF52840_xxAA"], "{text}");
         }
+    }
+
+    #[test]
+    fn names_of_another_link_are_noticed() {
+        let targets = ["nRF54L15_M33", "nRF54L15_RV32", "nRF52840_xxAA", "STM32F407VG"].map(String::from);
+        assert!(is_listed(&targets, "NRF54L15_m33") && is_listed(&targets, "") && is_listed(&[], "nRF54L15"));
+        assert!(!is_listed(&targets, "nRF54L15"));
+        let choose = ". Edit the session and choose ";
+        assert_eq!(suggestion(&targets, "nRF54L15"), format!("{choose}nRF54L15_M33 or nRF54L15_RV32"));
+        assert_eq!(suggestion(&targets, "STM32F407VGTx"), format!("{choose}STM32F407VG"));
+        assert_eq!(suggestion(&targets, "nRF"), format!("{choose}one such as nRF54L15_M33 or nRF52840_xxAA"));
+        assert_eq!(suggestion(&targets, "RP2040"), "");
     }
 
     #[test]

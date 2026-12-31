@@ -642,6 +642,9 @@ fn target_picker(ui: &mut egui::Ui, target: &mut String, targets: Option<&[Strin
     arrow(ui.painter(), button.rect.right_center() - egui::vec2(19.0, 0.0), true, theme::TEXT);
     if button.clicked() {
         *search = TargetSearch::default();
+        if !targets.is_none_or(|targets| rtt::is_listed(targets, target)) {
+            search.text = target.clone();
+        }
     }
     let popup = egui::Popup::from_toggle_button_response(&button)
         .id(target_list_id())
@@ -706,7 +709,7 @@ fn rtt_fields(ui: &mut egui::Ui, config: &mut RttConfig, probes: &mut Option<Pro
         let before = config.link;
         choice(ui, "link", &mut config.link, &rtt::LINKS.map(|(v, n)| (v, n.into())));
         if before != config.link {
-            // Serial numbers and target names differ between the two.
+            // Serial numbers differ between the two. Target names too, and the list helps to find the new one.
             config.probe.clear();
         }
     });
@@ -743,9 +746,10 @@ fn rtt_fields(ui: &mut egui::Ui, config: &mut RttConfig, probes: &mut Option<Pro
         }
     });
     ui.end_row();
-    field(ui, "Target", |ui| {
-        let ctx = ui.ctx().clone();
-        let targets = rtt::targets(config.link, move || ctx.request_repaint());
+    let ctx = ui.ctx().clone();
+    let targets = rtt::targets(config.link, move || ctx.request_repaint());
+    let listed = targets.is_none_or(|targets| rtt::is_listed(targets, &config.target));
+    field(ui, if listed { "Target" } else { "Target (choose it again)" }, |ui| {
         target_picker(ui, &mut config.target, targets, search);
     });
     field(ui, "Channel", |ui| {
