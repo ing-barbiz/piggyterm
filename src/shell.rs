@@ -170,6 +170,16 @@ mod tests {
     }
 
     #[test]
+    fn a_shell_closed_while_it_starts_ends() {
+        for delay in [0, 5, 10, 20, 40, 80, 160, 320] {
+            let (terminal, connection) = start(ShellConfig::default());
+            std::thread::sleep(Duration::from_millis(delay));
+            drop(connection);
+            wait("worker exit", &terminal, |_| Arc::strong_count(&terminal) == 1);
+        }
+    }
+
+    #[test]
     fn what_cannot_start_says_why() {
         let error = |shell: &str, folder: &str| {
             ShellConfig { shell: shell.into(), folder: folder.into() }.open().err().unwrap()

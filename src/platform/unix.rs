@@ -70,7 +70,12 @@ pub fn shells() -> Vec<Installed> {
 
 /// The shell of sessions that do not choose one. `None` is the one of the user.
 pub fn default_shell() -> Option<Shell> {
-    None
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    // Otherwise it would start through `login`, which can miss the request to end and stay open.
+    let program = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/zsh".into());
+    Some(Shell::new(program, vec!["-l".into()]))
 }
 
 pub fn shell_environment() -> HashMap<String, String> {
