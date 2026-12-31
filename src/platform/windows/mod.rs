@@ -13,6 +13,7 @@ use alacritty_terminal::tty::Shell;
 use eframe::egui::Modifiers;
 use russh::keys::agent::client::AgentClient;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 pub use titlebar::darken;
 
@@ -95,6 +96,31 @@ pub fn default_shell() -> Option<Shell> {
 
 pub fn shell_environment() -> HashMap<String, String> {
     HashMap::from([("COLORTERM".into(), "truecolor".into())])
+}
+
+/// The program to replace with a new version. The releases are for one kind of processor.
+pub fn installed() -> Option<PathBuf> {
+    std::env::current_exe().ok().filter(|_| cfg!(target_arch = "x86_64"))
+}
+
+pub fn start_installed(program: &Path) -> io::Result<()> {
+    Command::new(program).spawn().map(drop)
+}
+
+/// The name of the file of a release, and the path of the program in it.
+pub fn release_file(version: &str) -> String {
+    format!("piggyterm-{version}-windows-x64.zip")
+}
+
+pub fn release_program(_version: &str) -> PathBuf {
+    "piggyterm.exe".into()
+}
+
+pub fn unpack(archive: &Path, to: &Path) -> Command {
+    let system = PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| r"C:\Windows".into())).join("System32");
+    let mut command = Command::new(system.join("tar.exe"));
+    command.arg("-xf").arg(archive).arg("-C").arg(to).creation_flags(CREATE_NO_WINDOW);
+    command
 }
 
 /// The library of the installed SEGGER software.

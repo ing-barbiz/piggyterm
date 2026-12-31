@@ -269,7 +269,11 @@ On macOS, use Cmd+T, Cmd+W, Cmd+F, Cmd+C and Cmd+V, and Cmd+Plus, Minus or 0. Ct
 
 ## New versions
 
-When it starts, piggyterm asks GitHub for the number of the latest version, and shows a line at the bottom of the sidebar if it is newer. It sends nothing about you or your sessions, and it never downloads anything by itself. To turn this off, right click the logo and clear **Look for new versions**.
+When it starts, piggyterm asks GitHub for the number of the latest version, and shows a line at the bottom of the sidebar if it is newer. It sends nothing about you or your sessions, and it never downloads anything by itself.
+
+Click the line to update: piggyterm downloads the new version from GitHub, checks the file, and takes the new version from the next start, or at once with **Restart to update**. Your sessions stay open until then. If it cannot write in its own folder, it opens the page of the release instead. On macOS, move piggyterm to Applications first.
+
+To stop looking for new versions, right click the logo and clear **Look for new versions**.
 
 ## License
 

@@ -27,6 +27,7 @@ mod widgets;
 use eframe::egui;
 
 fn main() -> eframe::Result {
+    update::prepare();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("piggyterm")
@@ -36,12 +37,15 @@ fn main() -> eframe::Result {
             .with_min_inner_size([720.0, 640.0]),
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         "piggyterm",
         options,
         Box::new(|cc| {
             platform::darken(cc);
             Ok(Box::new(app::App::from_args(&cc.egui_ctx)))
         }),
-    )
+    );
+    // After the sessions have left their ports and files.
+    update::finish();
+    result
 }

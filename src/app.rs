@@ -20,8 +20,9 @@ use crate::session::{LINE_ENDINGS, LineEnding, SavedSession, SessionConfig};
 use crate::ssh::{Local, config_file};
 use crate::storage::{self, Settings};
 use crate::terminal::{HISTORY, Terminal};
+use crate::theme;
+use crate::update::{self, State};
 use crate::widgets::{arrow, choice, dot, help_link, logo, primary, quiet, switch, toggle};
-use crate::{theme, update};
 
 const NEW_SESSION: KeyboardShortcut = KeyboardShortcut::new(SHORTCUT, Key::T);
 const CLOSE_TAB: KeyboardShortcut = KeyboardShortcut::new(SHORTCUT, Key::W);
@@ -112,7 +113,7 @@ pub struct App {
     groups: Vec<Group>,
     /// The open tabs.
     layout: Sections,
-    newer: update::Found,
+    updates: update::Updates,
     next_id: Id,
     dialog: Option<Dialog>,
     notice: Option<String>,
@@ -181,7 +182,7 @@ enum Action {
 }
 
 impl App {
-    /// Handles `--demo`, optionally followed by `dialog`, `rtt`, `target`, `collection`, `send`, `modbus`, `sections`, `shell` or `waiting`, in debug builds.
+    /// Handles `--demo`, optionally followed by `dialog`, `rtt`, `target`, `collection`, `send`, `modbus`, `sections`, `shell`, `updating`, `updated` or `waiting`, in debug builds.
     pub fn from_args(ctx: &egui::Context) -> Self {
         if cfg!(debug_assertions) {
             let mut args = std::env::args().skip_while(|a| a != "--demo");
@@ -204,11 +205,14 @@ impl App {
     }
 
     fn look_for_updates(&mut self) {
+        if self.updates.started() {
+            return;
+        }
         let ctx = self.ctx.clone();
-        self.newer = if self.settings.skip_update_check {
-            update::Found::default()
+        self.updates = if self.settings.skip_update_check {
+            update::Updates::default()
         } else {
-            update::check(move || ctx.request_repaint())
+            update::Updates::check(move || ctx.request_repaint())
         };
     }
 
@@ -226,7 +230,7 @@ impl App {
             settings_writable: true,
             groups: Vec::new(),
             layout: Sections::default(),
-            newer: update::Found::default(),
+            updates: update::Updates::default(),
             next_id: 0,
             dialog: None,
             notice: None,
@@ -308,6 +312,8 @@ impl App {
                     egui::Popup::open_id(&self.ctx, crate::dialogs::target_list_id());
                 }
             }
+            Some("updating") => self.updates.set(State::Downloading(42)),
+            Some("updated") => self.updates.set(State::Ready),
             Some("collection") => self.dialog = Some(Dialog::Collection { rename: None, name: String::new() }),
             Some("shell" | "shell-form") => {
                 let saved = SavedSession { name: "local".into(), config: SessionConfig::Shell(Default::default()) };
@@ -404,7 +410,7 @@ impl App {
                     self.put(serial, self.layout.front(), Place::Below);
                     self.peek(self.groups.last().unwrap().sessions[0].id);
                     self.open(id);
-                    self.newer.set("9.9.9".into()).unwrap();
+                    self.updates.set(State::Available("9.9.9".into()));
                 }
                 if mode == Some("history") {
                     let mut terminal = self.session(id).unwrap().terminal.lock().unwrap();
@@ -1025,6 +1031,47 @@ impl App {
 
     // Drawing
 
+    /// Offers the new version, when there is one.
+    fn update_line(&mut self, ui: &mut egui::Ui) {
+        let line = |ui: &mut egui::Ui, text: String, hint: &str| {
+            let text = RichText::new(text).color(theme::PINK);
+            ui.add(Button::new(text).fill(Color32::TRANSPARENT)).on_hover_text(hint)
+        };
+        match self.updates.state() {
+            State::Latest => {}
+            State::Available(version) => {
+                let button = line(ui, format!("Update to {version}"), "Your sessions stay open. Right click for more");
+                button.context_menu(|ui| {
+                    if ui.button("What is new").clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(update::PAGE));
+                    }
+                });
+                if button.clicked() {
+                    let ctx = self.ctx.clone();
+                    self.updates.install(version, move || ctx.request_repaint());
+                }
+            }
+            State::Downloading(percent) => {
+                ui.horizontal(|ui| {
+                    ui.add_space(ui.spacing().button_padding.x);
+                    ui.label(RichText::new(format!("Downloading the update: {percent}%")).color(theme::MUTED));
+                });
+            }
+            State::Ready => {
+                let hint = "Closes the open sessions. Otherwise the new version starts the next time";
+                if line(ui, "Restart to update".into(), hint).clicked() {
+                    update::restart_at_end();
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+            State::Failed(version, error) => {
+                self.notice = Some(format!("Cannot update from here, so the page to download it was opened: {error}"));
+                self.updates.set(State::Available(version));
+                ui.ctx().open_url(egui::OpenUrl::new_tab(update::PAGE));
+            }
+        }
+    }
+
     fn sidebar(&mut self, ui: &mut egui::Ui) {
         let mut action = None;
         let mut look = !self.settings.skip_update_check;
@@ -1050,12 +1097,7 @@ impl App {
         }
 
         Panel::bottom("sidebar-footer").show_separator_line(false).frame(Frame::new()).show(ui, |ui| {
-            if let Some(version) = self.newer.get() {
-                let text = RichText::new(format!("Version {version} is available")).color(theme::PINK);
-                if ui.add(Button::new(text).fill(Color32::TRANSPARENT)).on_hover_text(update::PAGE).clicked() {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(update::PAGE));
-                }
-            }
+            self.update_line(ui);
             ui.horizontal(|ui| {
                 if ui.add(quiet("+ New collection")).clicked() {
                     action = Some(Action::NewCollection);
@@ -2269,6 +2311,19 @@ mod tests {
         let mut h = Harness::new();
         h.text("ls @#[]{}è");
         h.wait_screen("echo", |s| s.starts_with("ls @#[]{}è"));
+    }
+
+    #[test]
+    fn an_update_that_fails_is_explained_and_can_be_repeated() {
+        let mut h = Harness::new();
+        h.app.updates.set(State::Available("9.9.9".into()));
+        h.frame(vec![]);
+        // Tests are not an installed copy, so nothing is downloaded.
+        h.click(egui::pos2(60.0, 532.0));
+        wait("the failure", || !h.app.updates.started());
+        h.frame(vec![]);
+        assert!(h.app.notice.as_ref().is_some_and(|n| n.starts_with("Cannot update from here")), "{:?}", h.app.notice);
+        assert_eq!(h.app.updates.state(), State::Available("9.9.9".into()));
     }
 
     #[test]
