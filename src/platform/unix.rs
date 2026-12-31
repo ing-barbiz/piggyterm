@@ -1,11 +1,12 @@
 //! What macOS and Linux have in common.
 
 use std::collections::HashMap;
+use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use alacritty_terminal::tty::Shell;
+use alacritty_terminal::tty::{EventedReadWrite, Pty, Shell};
 use eframe::egui::{SystemTheme, ViewportCommand};
 use russh::keys::agent::client::AgentClient;
 
@@ -70,12 +71,15 @@ pub fn shells() -> Vec<Installed> {
 
 /// The shell of sessions that do not choose one. `None` is the one of the user.
 pub fn default_shell() -> Option<Shell> {
-    if !cfg!(target_os = "macos") {
-        return None;
+    None
+}
+
+/// Closes the terminal of a shell. On macOS, a program that ends waits for its last output to be read, and without
+/// this nobody would read it.
+pub fn hang_up(pty: &mut Pty) {
+    if let Ok(nothing) = File::open("/dev/null") {
+        *pty.reader() = nothing;
     }
-    // Otherwise it would start through `login`, which can miss the request to end and stay open.
-    let program = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/zsh".into());
-    Some(Shell::new(program, vec!["-l".into()]))
 }
 
 pub fn shell_environment() -> HashMap<String, String> {

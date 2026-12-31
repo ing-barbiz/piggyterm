@@ -89,6 +89,12 @@ struct ShellPort {
     exited: Option<Instant>,
 }
 
+impl Drop for ShellPort {
+    fn drop(&mut self) {
+        platform::hang_up(&mut self.pty);
+    }
+}
+
 impl Port for ShellPort {
     fn resize(&mut self, columns: usize, lines: usize) {
         self.pty.on_resize(window_size(columns, lines));
@@ -171,7 +177,7 @@ mod tests {
 
     #[test]
     fn a_shell_closed_while_it_starts_ends() {
-        for delay in [0, 5, 10, 20, 40, 80, 160, 320] {
+        for delay in (0..400).step_by(20) {
             let (terminal, connection) = start(ShellConfig::default());
             std::thread::sleep(Duration::from_millis(delay));
             drop(connection);

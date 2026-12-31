@@ -9,7 +9,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use alacritty_terminal::tty::Shell;
+use alacritty_terminal::tty::{Pty, Shell};
 use eframe::egui::Modifiers;
 use russh::keys::agent::client::AgentClient;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
@@ -93,6 +93,9 @@ pub fn shells() -> Vec<Installed> {
 pub fn default_shell() -> Option<Shell> {
     shells().into_iter().find(|s| s.id == "powershell").map(|s| s.program)
 }
+
+/// Windows closes the terminal together with its shell.
+pub fn hang_up(_pty: &mut Pty) {}
 
 pub fn shell_environment() -> HashMap<String, String> {
     HashMap::from([("COLORTERM".into(), "truecolor".into())])
