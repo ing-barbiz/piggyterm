@@ -71,7 +71,12 @@ pub fn shells() -> Vec<Installed> {
 
 /// The shell of sessions that do not choose one. `None` is the one of the user.
 pub fn default_shell() -> Option<Shell> {
-    None
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    // Otherwise it would start through `login`, which can stay open when it is closed while it starts.
+    let program = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/zsh".into());
+    Some(Shell::new(program, vec!["-l".into()]))
 }
 
 /// Closes the terminal of a shell. On macOS, a program that ends waits for its last output to be read, and without
