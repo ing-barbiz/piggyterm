@@ -1,12 +1,13 @@
 //! Serial port settings.
 
-use std::io;
+use std::io::{self, Read, Write};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serialport::{DataBits, FlowControl, Parity, StopBits};
 
-use crate::connection::{Lines, Port};
+use crate::connection::{Lines, Port, is_idle};
+use crate::platform;
 use crate::session::LineEnding;
 use crate::usb::{FindBy, UsbId};
 
@@ -120,7 +121,7 @@ impl SerialConfig {
             .timeout(Duration::from_millis(10))
             .open()
             .map_err(|e| io::Error::other(explain(&name, self.baud_rate, &e)))?;
-        Ok(Box::new(port))
+        Ok(Box::new(OpenPort { port, device: platform::port_device(&name), name, checked: Instant::now() }))
     }
 }
 
@@ -141,13 +142,67 @@ fn short_name(port: &str) -> &str {
     ["/dev/cu.", "/dev/tty."].iter().find_map(|prefix| port.strip_prefix(prefix)).unwrap_or(port)
 }
 
-impl Port for Box<dyn serialport::SerialPort> {
+/// A port that notices when its device is gone. Windows can turn off USB devices while the PC sleeps. They come back
+/// with the same port name, but what was open stays on the old device, and some drivers never report an error.
+struct OpenPort {
+    port: Box<dyn serialport::SerialPort>,
+    name: String,
+    /// `None` when the system does not tell.
+    device: Option<String>,
+    checked: Instant,
+}
+
+impl OpenPort {
+    fn check_device(&mut self) -> io::Result<()> {
+        if self.device.is_some() && self.checked.elapsed() > Duration::from_secs(1) {
+            self.checked = Instant::now();
+            if platform::port_device(&self.name) != self.device {
+                return Err(io::Error::other(format!("{} was removed", self.name)));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// On Windows, some errors of a port whose device is gone look like having nothing to read. The ones of a port that is
+/// just idle do not come from the system.
+fn reveal(error: io::Error, writing: bool) -> io::Error {
+    const SEMAPHORE_TIMEOUT: i32 = 121;
+    match error.raw_os_error() {
+        // The device may only be slow to take what is sent.
+        Some(SEMAPHORE_TIMEOUT) if writing => error,
+        Some(_) if cfg!(windows) => io::Error::other(error.to_string()),
+        _ => error,
+    }
+}
+
+impl Read for OpenPort {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let result = self.port.read(buffer).map_err(|e| reveal(e, false));
+        if result.as_ref().is_err_and(is_idle) {
+            self.check_device()?;
+        }
+        result
+    }
+}
+
+impl Write for OpenPort {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.port.write(bytes).map_err(|e| reveal(e, true))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.port.flush()
+    }
+}
+
+impl Port for OpenPort {
     fn set_lines(&mut self, lines: Lines) -> io::Result<()> {
         if let Some(on) = lines.dtr {
-            self.write_data_terminal_ready(on)?;
+            self.port.write_data_terminal_ready(on)?;
         }
         if let Some(on) = lines.rts {
-            self.write_request_to_send(on)?;
+            self.port.write_request_to_send(on)?;
         }
         Ok(())
     }
@@ -250,6 +305,59 @@ mod tests {
         assert_eq!(saved(FindBy::Name), SerialConfig { port: "COM7".into(), ..Default::default() });
         assert_eq!(saved(FindBy::Device).usb, Some(usb.clone()));
         assert_eq!(saved(FindBy::Model).usb, Some(UsbId { serial: None, ..usb.clone() }));
+    }
+
+    #[test]
+    fn a_dead_port_is_not_an_idle_one() {
+        use std::io::ErrorKind;
+        // The pause between two bytes.
+        assert!(is_idle(&reveal(io::Error::new(ErrorKind::TimedOut, "Operation timed out"), false)));
+        if cfg!(windows) {
+            // Aborted, and no answer: what Windows says about a device that is gone.
+            for code in [995, 121, 22, 433] {
+                let error = reveal(io::Error::from_raw_os_error(code), false);
+                assert!(!is_idle(&error), "{error}");
+            }
+            assert!(is_idle(&reveal(io::Error::from_raw_os_error(121), true)));
+            assert!(!is_idle(&reveal(io::Error::from_raw_os_error(995), true)));
+        }
+    }
+
+    /// Opens every port of this PC, which can restart a board: `cargo test -- --ignored every_port`.
+    #[test]
+    #[ignore]
+    fn every_port_stays_open_until_its_device_changes() {
+        for port in available_ports() {
+            let config = SerialConfig { port: port.name.to_lowercase(), ..Default::default() };
+            let mut open = match serialport::new(&port.name, config.baud_rate).timeout(Duration::from_millis(10)).open()
+            {
+                Ok(open) => OpenPort {
+                    port: open,
+                    device: platform::port_device(&config.port),
+                    name: config.port,
+                    checked: Instant::now(),
+                },
+                Err(e) => {
+                    println!("{}: {e}", port.name);
+                    continue;
+                }
+            };
+            println!("{}: {:?}", port.name, open.device);
+            assert_eq!(open.device.is_some(), cfg!(windows));
+            // Whether it fails within 3 seconds.
+            let fails = |open: &mut OpenPort| {
+                let start = Instant::now();
+                std::iter::repeat_with(|| open.read(&mut [0; 256]))
+                    .take_while(|_| start.elapsed() < Duration::from_secs(3))
+                    .any(|result| result.is_err_and(|e| !is_idle(&e)))
+            };
+            assert!(!fails(&mut open));
+            if cfg!(windows) {
+                // As if the device had come back.
+                open.device = Some("another".into());
+                assert!(fails(&mut open));
+            }
+        }
     }
 
     #[test]

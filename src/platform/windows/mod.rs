@@ -64,6 +64,15 @@ pub fn local_time() -> (String, String) {
     (date, format!("{:02}:{:02}:{:02}.{:03}", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds))
 }
 
+/// The device behind a serial port now, such as `\Device\USBSER000` for COM3. It changes when the device comes back,
+/// as the old name is taken until the port is closed.
+pub fn port_device(port: &str) -> Option<String> {
+    let ports =
+        winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE).open_subkey(r"HARDWARE\DEVICEMAP\SERIALCOMM").ok()?;
+    let mut devices = ports.enum_values().flatten();
+    devices.find(|(_, value)| value.to_string().trim_matches('"').eq_ignore_ascii_case(port)).map(|(name, _)| name)
+}
+
 /// The shells installed here.
 pub fn shells() -> Vec<Installed> {
     let folder = |name: &str| std::env::var_os(name).map(PathBuf::from);

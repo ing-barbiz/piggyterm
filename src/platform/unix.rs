@@ -25,6 +25,11 @@ pub(super) fn start(command: &mut Command) -> io::Result<()> {
     Ok(())
 }
 
+/// Here reading from a port tells when its device is gone.
+pub fn port_device(_port: &str) -> Option<String> {
+    None
+}
+
 /// Date and time, such as 2026-01-31 and 23:59:59.999.
 pub fn local_time() -> (String, String) {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
